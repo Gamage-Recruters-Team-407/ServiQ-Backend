@@ -6,6 +6,7 @@ const morgan = require("morgan");
 const authRoutes = require("./routes/authRoutes");
 const customerRoutes = require("./routes/customerRoutes");
 const availabilityRoutes = require("./routes/availabilityRoutes");
+const aiRoutes = require("./routes/aiRoutes");
 const { notFoundHandler, errorHandler } = require("./middlewares/errorMiddleware");
 
 const app = express();
@@ -27,6 +28,8 @@ app.get("/api/health", (req, res) => {
 app.use("/api/auth", authRoutes);
 app.use("/api/customers/profile", customerRoutes);
 app.use("/api/availability", availabilityRoutes);
+app.use("/api/ai", aiRoutes);
+app.use("/api/admin", aiRoutes.adminAIRouter);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
