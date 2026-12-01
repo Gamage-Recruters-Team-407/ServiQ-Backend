@@ -244,6 +244,10 @@ describe("ServiQ Mongoose Models Verification", () => {
       assert.ok(paths.current_status);
       assert.ok(paths.completion_confirmation);
       assert.ok(paths.review_eligibility);
+      assert.equal(paths.milestones.schema.path("status").options.required, true);
+      assert.equal(paths.milestones.schema.path("updated_by").options.ref, "User");
+      assert.equal(paths.safety_checklist.schema.path("label").options.required, true);
+      assert.equal(paths.safety_checklist.schema.path("checked_by").options.ref, "User");
     });
 
     it("Review model should reference Booking (unique), Customer, Provider, Service", () => {
