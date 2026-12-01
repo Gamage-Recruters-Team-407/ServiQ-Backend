@@ -2,6 +2,7 @@ const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
 const morgan = require("morgan");
+const path = require("path");
 
 const authRoutes = require("./routes/authRoutes");
 const customerRoutes = require("./routes/customerRoutes");
@@ -30,5 +31,5 @@ app.use("/api/availability", availabilityRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
-
+app.use("/uploads", express.static(path.join(process.cwd(), "uploads")));
 module.exports = app;
