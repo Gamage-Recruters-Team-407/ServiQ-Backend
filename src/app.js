@@ -6,7 +6,7 @@ const path = require("path");
 
 const authRoutes = require("./routes/authRoutes");
 const customerRoutes = require("./routes/customerRoutes");
-const availabilityRoutes = require("./routes/availabilityRoutes");
+const availabilityRoutes = require("./routes/provavailabilityRoutes");
 const adminRoutes = require("./routes/admin.routes");
 const { notFoundHandler, errorHandler } = require("./middlewares/errorMiddleware");
 
