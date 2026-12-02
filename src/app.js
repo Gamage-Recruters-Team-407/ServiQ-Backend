@@ -2,8 +2,12 @@ const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
 const morgan = require("morgan");
+const path = require("path");
 
 const authRoutes = require("./routes/authRoutes");
+const customerRoutes = require("./routes/customerRoutes");
+const availabilityRoutes = require("./routes/availabilityRoutes");
+const adminRoutes = require("./routes/admin.routes");
 const { notFoundHandler, errorHandler } = require("./middlewares/errorMiddleware");
 
 const app = express();
@@ -23,8 +27,11 @@ app.get("/api/health", (req, res) => {
 });
 
 app.use("/api/auth", authRoutes);
+app.use("/api/customers/profile", customerRoutes);
+app.use("/api/availability", availabilityRoutes);
+app.use("/api/admin", adminRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
-
+app.use("/uploads", express.static(path.join(process.cwd(), "uploads")));
 module.exports = app;
