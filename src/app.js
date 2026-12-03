@@ -8,6 +8,7 @@ const authRoutes = require("./routes/authRoutes");
 const customerRoutes = require("./routes/customerRoutes");
 const availabilityRoutes = require("./routes/provavailabilityRoutes");
 const adminRoutes = require("./routes/admin.routes");
+const transactionRoutes = require("./routes/transactionRoutes");
 const { notFoundHandler, errorHandler } = require("./middlewares/errorMiddleware");
 
 const app = express();
@@ -30,6 +31,7 @@ app.use("/api/auth", authRoutes);
 app.use("/api/customers/profile", customerRoutes);
 app.use("/api/availability", availabilityRoutes);
 app.use("/api/admin", adminRoutes);
+app.use("/api/transactions", transactionRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
