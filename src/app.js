@@ -8,6 +8,7 @@ const authRoutes = require("./routes/authRoutes");
 const customerRoutes = require("./routes/customerRoutes");
 const availabilityRoutes = require("./routes/provavailabilityRoutes");
 const adminRoutes = require("./routes/admin.routes");
+const providerRoutes = require("./routes/providerRoutes");
 const { notFoundHandler, errorHandler } = require("./middlewares/errorMiddleware");
 
 const app = express();
@@ -18,6 +19,15 @@ app.use(cors({
 }));
 app.use(express.json());
 app.use(morgan("dev"));
+app.use(
+  "/uploads",
+  (req, res, next) => {
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    next();
+  },
+  express.static(path.join(process.cwd(), "uploads"))
+);
+
 
 app.get("/api/health", (req, res) => {
   res.status(200).json({
@@ -30,8 +40,7 @@ app.use("/api/auth", authRoutes);
 app.use("/api/customers/profile", customerRoutes);
 app.use("/api/availability", availabilityRoutes);
 app.use("/api/admin", adminRoutes);
-
+app.use("/api/providers", providerRoutes);
 app.use(notFoundHandler);
 app.use(errorHandler);
-app.use("/uploads", express.static(path.join(process.cwd(), "uploads")));
 module.exports = app;
