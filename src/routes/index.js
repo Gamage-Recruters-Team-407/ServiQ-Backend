@@ -1,8 +1,13 @@
+
 const express = require("express");
 
 const router = express.Router();
 
-// Each module mounts its own router here.
+// Existing modules
 router.use("/notifications", require("./notification.routes"));
+
+// Commission modules
+router.use("/commissions", require("./commission.routes"));
+router.use("/commission-rules", require("./commissionRule.routes"));
 
 module.exports = router;

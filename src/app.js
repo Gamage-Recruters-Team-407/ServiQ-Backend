@@ -1,9 +1,11 @@
+
 const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
 const morgan = require("morgan");
 const path = require("path");
 
+const routes = require("./routes");
 const authRoutes = require("./routes/authRoutes");
 const customerRoutes = require("./routes/customerRoutes");
 const availabilityRoutes = require("./routes/availabilityRoutes");
@@ -31,7 +33,12 @@ app.use("/api/customers/profile", customerRoutes);
 app.use("/api/availability", availabilityRoutes);
 app.use("/api/admin", adminRoutes);
 
+// Other module routes (notifications, commissions, commission rules)
+app.use("/api", routes);
+
 app.use(notFoundHandler);
 app.use(errorHandler);
+
 app.use("/uploads", express.static(path.join(process.cwd(), "uploads")));
+
 module.exports = app;
