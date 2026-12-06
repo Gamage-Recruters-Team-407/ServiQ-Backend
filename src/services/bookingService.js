@@ -13,7 +13,9 @@ const ACTIVE_STATUSES = [S.REQUESTED, S.ACCEPTED, S.CONFIRMED, S.IN_PROGRESS, S.
 const HISTORY_STATUSES = [S.COMPLETED, S.CANCELLED, S.REJECTED];
 const PROVIDER_TABS = {
   requests: [S.REQUESTED],
-  accepted: [S.ACCEPTED, S.CONFIRMED, S.IN_PROGRESS],
+  // ✱ PROVISIONAL: Disputed is shown here so the provider can still see it.
+  accepted: [S.ACCEPTED, S.CONFIRMED, S.IN_PROGRESS, S.DISPUTED],
+  history: HISTORY_STATUSES,
 };
 // ✱ Statuses that can be modified (only non-scheduling details, such as location and requirements)
 const MODIFIABLE_STATUSES = [S.REQUESTED, S.ACCEPTED];
@@ -143,7 +145,7 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
       else throw fail(400, "VALIDATION_ERROR", "scope must be 'active' or 'history'");
     }
     if (actor.type === "provider" && query.tab) {
-      if (!PROVIDER_TABS[query.tab]) throw fail(400, "VALIDATION_ERROR", "tab must be 'requests' or 'accepted'");
+        if (!PROVIDER_TABS[query.tab]) throw fail(400, "VALIDATION_ERROR", "tab must be 'requests', 'accepted' or 'history'");
       allowed = PROVIDER_TABS[query.tab];
     }
     let statuses = allowed;

@@ -45,7 +45,7 @@ const customerListQuerySchema = z.object({
 });
 const providerListQuerySchema = z.object({
   ...page,
-  tab: z.enum(["requests", "accepted"]).default("requests"),
+    tab: z.enum(["requests", "accepted", "history"]).default("requests"),
   status: z.string().optional(),
 });
 const adminListQuerySchema = z.object({ ...page, status: z.string().optional() });
