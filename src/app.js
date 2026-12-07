@@ -12,6 +12,7 @@ const providerRoutes = require("./routes/providerRoutes");
 // dev 7
 const bookingRoutes = require("./routes/bookingRoutes");
 const { notFoundHandler, errorHandler } = require("./middlewares/errorMiddleware");
+const reviewRoutes = require("./routes/reviewModule");
 
 const app = express();
 
@@ -43,6 +44,7 @@ app.use("/api/customers/profile", customerRoutes);
 app.use("/api/availability", availabilityRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/providers", providerRoutes);
+app.use("/api/reviews", reviewRoutes);
 //dev 7
 app.use("/api", bookingRoutes);
 app.use(notFoundHandler);
