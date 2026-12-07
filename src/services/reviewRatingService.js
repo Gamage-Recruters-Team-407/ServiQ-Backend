@@ -1,13 +1,12 @@
 
 const mongoose = require("mongoose");
+const Review = require("../models/Review");
+const Provider = require("../models/Provider");
 
 const {
   REVIEW_STATUSES,
   REVIEW_MODERATION_STATUSES
 } = require("../constants/enums");
-
-const OBJECT_ID_PATTERN = /^[0-9a-fA-F]{24}$/;
-const MAX_PROVIDERS_PER_REQUEST = 50;
 
 class ReviewRatingError extends Error {
   constructor(message, status = 400) {
@@ -17,53 +16,30 @@ class ReviewRatingError extends Error {
   }
 }
 
-function validateProviderIds(providerIds) {
+function checkId(id) {
   if (
-    !Array.isArray(providerIds) ||
-    providerIds.length === 0 ||
-    providerIds.length > MAX_PROVIDERS_PER_REQUEST
+    typeof id !== "string" ||
+    !/^[0-9a-fA-F]{24}$/.test(id)
   ) {
-    throw new ReviewRatingError(
-      "Provide between 1 and 50 provider IDs"
-    );
+    throw new ReviewRatingError("Invalid provider ID");
   }
 
-  const uniqueIds = new Set();
-
-  for (const value of providerIds) {
-    const id = typeof value === "string" ? value : "";
-
-    if (!OBJECT_ID_PATTERN.test(id)) {
-      throw new ReviewRatingError("Invalid provider ID");
-    }
-
-    uniqueIds.add(id.toLowerCase());
-  }
-
-  return [...uniqueIds];
+  return id.toLowerCase();
 }
 
-function createReviewRatingService({ ReviewModel } = {}) {
-  if (typeof ReviewModel?.aggregate !== "function") {
-    throw new TypeError(
-      "A Review model with aggregate() is required"
-    );
-  }
+function createReviewRatingService({
+  ReviewModel = Review,
+  ProviderModel = Provider
+} = {}) {
+  async function getProviderRatingSummary(providerId) {
+    const id = checkId(providerId);
 
-  async function getProviderRatingSummaries(providerIds) {
-    const ids = validateProviderIds(providerIds);
-
-    const rows = await ReviewModel.aggregate([
+    const [result] = await ReviewModel.aggregate([
       {
         $match: {
-          provider_id: {
-            $in: ids.map(
-              (id) => new mongoose.Types.ObjectId(id)
-            )
-          },
+          provider_id: new mongoose.Types.ObjectId(id),
           review_status: REVIEW_STATUSES.PUBLISHED,
-          moderation_status: REVIEW_MODERATION_STATUSES.APPROVED,
-          rating_value: { $gte: 1, $lte: 5 }
+          moderation_status: REVIEW_MODERATION_STATUSES.APPROVED
         }
       },
       {
@@ -75,35 +51,45 @@ function createReviewRatingService({ ReviewModel } = {}) {
       }
     ]);
 
-    const summariesById = new Map(
-      rows.map((row) => [
-        String(row._id).toLowerCase(),
-        row
-      ])
-    );
-
-    return ids.map((providerId) => {
-      const summary = summariesById.get(providerId);
-
-      return {
-        providerId,
-        averageRating: summary?.averageRating ?? 0,
-        reviewCount: summary?.reviewCount ?? 0
-      };
-    });
+    return {
+      providerId: id,
+      averageRating: result?.averageRating ?? 0,
+      reviewCount: result?.reviewCount ?? 0
+    };
   }
 
-  async function getProviderRatingSummary(providerId) {
-    const [summary] = await getProviderRatingSummaries([
-      providerId
-    ]);
+  // Keep Provider rating fields updated after moderation.
+  async function refreshProviderRating(providerId) {
+    const summary = await getProviderRatingSummary(
+      String(providerId)
+    );
+
+    const update = await ProviderModel.updateOne(
+      {
+        _id: summary.providerId
+      },
+      {
+        $set: {
+          rating_average:
+            Math.round(summary.averageRating * 100) / 100,
+          rating_count: summary.reviewCount
+        }
+      }
+    );
+
+    if (!update.matchedCount) {
+      throw new ReviewRatingError(
+        "Provider profile not found",
+        404
+      );
+    }
 
     return summary;
   }
 
   return {
     getProviderRatingSummary,
-    getProviderRatingSummaries
+    refreshProviderRating
   };
 }
 

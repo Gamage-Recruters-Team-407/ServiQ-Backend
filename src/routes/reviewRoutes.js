@@ -1,66 +1,66 @@
 
 const express = require("express");
 
-/**
- * Developer 13 — Customer Ratings & Reviews routes.
- *
- * Mount this router at /api/reviews once the team authentication
- * and customer-authorization middleware are available.
- *
- * Both security middleware functions must come from the team's
- * trusted authentication/authorization implementation.
- */
-function createReviewRoutes({
-  reviewController,
+const {
   authenticate,
-  authorizeCustomer
-} = {}) {
-  const requiredHandlers = {
-    submitReview: reviewController?.submitReview,
-    getMyReviews: reviewController?.getMyReviews,
-    getPublishedReviews: reviewController?.getPublishedReviews,
-    getProviderRatingSummary: reviewController?.getProviderRatingSummary,
-    authenticate,
-    authorizeCustomer
-  };
+  authorizeRoles
+} = require("../middlewares/authMiddleware");
 
-  for (const [name, handler] of Object.entries(requiredHandlers)) {
-    if (typeof handler !== "function") {
-      throw new TypeError(`Review routes require a ${name} function`);
-    }
-  }
+const { USER_ROLES } = require("../constants/enums");
 
+function createReviewRoutes(controller) {
   const router = express.Router();
 
-  // Only authenticated customers can submit reviews or see their own.
-  // The controller reads the user ID from req.user, never from req.body.
+  const customer = [
+    authenticate,
+    authorizeRoles(USER_ROLES.CUSTOMER)
+  ];
+
+  const admin = [
+    authenticate,
+    authorizeRoles(USER_ROLES.ADMIN)
+  ];
+
+  // Customer APIs
   router.post(
     "/",
-    authenticate,
-    authorizeCustomer,
-    reviewController.submitReview
+    ...customer,
+    controller.submitReview
   );
 
   router.get(
     "/me",
-    authenticate,
-    authorizeCustomer,
-    reviewController.getMyReviews
+    ...customer,
+    controller.getMyReviews
   );
 
-  // Public endpoints expose only published + approved reviews.
-  // These handlers must not return customer IDs or booking IDs.
+  // Admin APIs
+  router.get(
+    "/admin",
+    ...admin,
+    controller.getAdminReviews
+  );
+
+  router.patch(
+    "/admin/:reviewId/moderate",
+    ...admin,
+    controller.moderateReview
+  );
+
+  // Public APIs
   router.get(
     "/providers/:providerId/summary",
-    reviewController.getProviderRatingSummary
+    controller.getProviderRatingSummary
   );
 
   router.get(
     "/providers/:providerId",
-    reviewController.getPublishedReviews
+    controller.getPublishedReviews
   );
 
   return router;
 }
 
-module.exports = { createReviewRoutes };
+module.exports = {
+  createReviewRoutes
+};

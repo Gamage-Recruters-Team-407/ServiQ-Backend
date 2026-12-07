@@ -18,9 +18,10 @@ class ReviewEligibilityError extends Error {
 function toId(value) {
   if (value == null) return null;
 
-  const raw = typeof value === "object" && value._id != null
-    ? value._id
-    : value;
+  const raw =
+    typeof value === "object" && value._id != null
+      ? value._id
+      : value;
 
   const id = String(raw);
 
@@ -73,9 +74,8 @@ function createReviewEligibility({
       );
     }
 
-    const customer = await getCustomerByUserId(
-      authenticatedUserId
-    );
+    const customer =
+      await getCustomerByUserId(authenticatedUserId);
 
     const customerId = toId(customer?._id);
 
@@ -89,9 +89,7 @@ function createReviewEligibility({
       );
     }
 
-    const booking = await getBookingById(
-      requestedBookingId
-    );
+    const booking = await getBookingById(requestedBookingId);
 
     if (
       !booking ||
@@ -122,9 +120,8 @@ function createReviewEligibility({
       );
     }
 
-    const completion = await getCompletionByBookingId(
-      requestedBookingId
-    );
+    const completion =
+      await getCompletionByBookingId(requestedBookingId);
 
     if (
       !completion ||
@@ -147,9 +144,8 @@ function createReviewEligibility({
       );
     }
 
-    const existingReview = await getReviewByBookingId(
-      requestedBookingId
-    );
+    const existingReview =
+      await getReviewByBookingId(requestedBookingId);
 
     if (existingReview != null) {
       throw new ReviewEligibilityError(

@@ -8,9 +8,7 @@ const mongoObjectIdSchema = z
 
 const createReviewSchema = z.strictObject({
   booking_id: mongoObjectIdSchema,
-
   rating_value: z.number().int().min(1).max(5),
-
   review_text: z
     .string()
     .trim()

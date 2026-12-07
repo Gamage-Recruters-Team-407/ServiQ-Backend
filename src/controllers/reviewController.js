@@ -1,147 +1,150 @@
 
-function defaultGetAuthenticatedUserId(req) {
-  return req.user?._id ?? req.user?.id ?? req.user?.userId ?? null;
-}
-
 function createReviewController({
   reviewService,
-  ratingService,
-  getAuthenticatedUserId = defaultGetAuthenticatedUserId
+  ratingService
 } = {}) {
-  if (
-    typeof reviewService?.submitReview !== "function" ||
-    typeof reviewService?.getMyReviews !== "function" ||
-    typeof reviewService?.getPublishedReviews !== "function" ||
-    typeof ratingService?.getProviderRatingSummary !== "function" ||
-    typeof getAuthenticatedUserId !== "function"
-  ) {
+  if (!reviewService || !ratingService) {
     throw new TypeError(
-      "Review services and authenticated user resolver are required"
+      "Review and rating services are required"
     );
   }
 
-  function sendError(error, res, next) {
-    const knownError = [
+  function handleError(error, res, next) {
+    const knownErrors = [
       "ReviewServiceError",
       "ReviewEligibilityError",
       "ReviewRatingError"
-    ].includes(error?.name);
+    ];
 
-    if (!knownError) {
+    if (!knownErrors.includes(error?.name)) {
       return next(error);
     }
 
-    const status = Number.isInteger(error.status) &&
-      error.status >= 400 && error.status <= 599
-      ? error.status
-      : 500;
-
-    const response = {
+    return res.status(error.status || 400).json({
       success: false,
-      message: error.message
-    };
-
-    if (Array.isArray(error.errors)) {
-      response.errors = error.errors;
-    }
-
-    return res.status(status).json(response);
+      message: error.message,
+      ...(error.errors ? { errors: error.errors } : {})
+    });
   }
 
-  function requireUserId(req, res) {
-    const userId = getAuthenticatedUserId(req);
-
-    if (!userId) {
-      res.status(401).json({
-        success: false,
-        message: "Authentication is required"
-      });
-
-      return null;
-    }
-
-    return userId;
-  }
-
-  async function submitReview(req, res, next) {
-    const userId = requireUserId(req, res);
-
-    if (!userId) return;
-
+  const wrap = (handler) => async (req, res, next) => {
     try {
-      const review = await reviewService.submitReview({
-        userId,
-        payload: req.body
-      });
-
-      return res.status(201).json({
-        success: true,
-        message: "Review submitted for moderation",
-        data: review
-      });
+      await handler(req, res);
     } catch (error) {
-      return sendError(error, res, next);
+      handleError(error, res, next);
     }
-  }
+  };
 
-  async function getMyReviews(req, res, next) {
-    const userId = requireUserId(req, res);
+  const submitReview = wrap(async (req, res) => {
+    const result = await reviewService.submitReview({
+      userId: req.user._id,
+      payload: req.body
+    });
 
-    if (!userId) return;
+    res.status(201).json({
+      success: true,
+      message: "Review submitted and awaiting admin approval",
+      data: result
+    });
+  });
 
-    try {
-      const result = await reviewService.getMyReviews({
-        userId,
-        page: req.query.page,
-        limit: req.query.limit
-      });
+  const getMyReviews = wrap(async (req, res) => {
+    const result = await reviewService.getMyReviews({
+      userId: req.user._id,
+      page: req.query.page,
+      limit: req.query.limit
+    });
 
-      return res.status(200).json({
-        success: true,
-        data: result
-      });
-    } catch (error) {
-      return sendError(error, res, next);
-    }
-  }
+    res.json({
+      success: true,
+      data: result
+    });
+  });
 
-  async function getPublishedReviews(req, res, next) {
-    try {
-      const result = await reviewService.getPublishedReviews({
-        providerId: req.params.providerId,
-        page: req.query.page,
-        limit: req.query.limit
-      });
+  const getPublishedReviews = wrap(async (req, res) => {
+    const result = await reviewService.getPublishedReviews({
+      providerId: req.params.providerId,
+      page: req.query.page,
+      limit: req.query.limit
+    });
 
-      return res.status(200).json({
-        success: true,
-        data: result
-      });
-    } catch (error) {
-      return sendError(error, res, next);
-    }
-  }
+    res.json({
+      success: true,
+      data: result
+    });
+  });
 
-  async function getProviderRatingSummary(req, res, next) {
-    try {
-      const summary = await ratingService.getProviderRatingSummary(
+  const getProviderRatingSummary = wrap(async (req, res) => {
+    const summary =
+      await ratingService.getProviderRatingSummary(
         req.params.providerId
       );
 
-      return res.status(200).json({
-        success: true,
-        data: summary
-      });
-    } catch (error) {
-      return sendError(error, res, next);
+    res.json({
+      success: true,
+      data: summary
+    });
+  });
+
+  const getAdminReviews = wrap(async (req, res) => {
+    const result = await reviewService.getAdminReviews({
+      adminUserId: req.user._id,
+      adminRole: req.user.user_role,
+      status: req.query.status ?? "pending",
+      page: req.query.page,
+      limit: req.query.limit
+    });
+
+    res.json({
+      success: true,
+      data: result
+    });
+  });
+
+  const moderateReview = wrap(async (req, res) => {
+    const result = await reviewService.moderateReview({
+      adminUserId: req.user._id,
+      adminRole: req.user.user_role,
+      reviewId: req.params.reviewId,
+      action: req.body?.action,
+      reason: req.body?.reason
+    });
+
+    let ratingSynced = true;
+
+    if (
+      req.body.action === "approve" ||
+      req.body.action === "hide"
+    ) {
+      try {
+        await ratingService.refreshProviderRating(
+          result.providerId
+        );
+      } catch (error) {
+        ratingSynced = false;
+
+        console.error(
+          "Provider rating cache refresh failed:",
+          error
+        );
+      }
     }
-  }
+
+    res.json({
+      success: true,
+      message: "Review moderation updated",
+      data: result,
+      ratingCacheSynced: ratingSynced
+    });
+  });
 
   return {
     submitReview,
     getMyReviews,
     getPublishedReviews,
-    getProviderRatingSummary
+    getProviderRatingSummary,
+    getAdminReviews,
+    moderateReview
   };
 }
 
