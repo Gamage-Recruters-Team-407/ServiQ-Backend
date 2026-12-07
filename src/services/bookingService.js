@@ -118,6 +118,13 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
       title: "New booking request",
       message: `You have a new booking request for ${service.name}.`,
     });
+    await notifySafe({
+      recipientId: actor.userId,
+      eventType: N.BOOKING_REQUEST,
+      relatedRecordId: booking._id,
+      title: "Booking request sent",
+      message: `Your booking request for ${service.name} was sent to the provider.`,
+    });
     return { ...toView(booking, actor), schedule: { start, end } };
   }
 

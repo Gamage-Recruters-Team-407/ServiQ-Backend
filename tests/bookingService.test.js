@@ -50,15 +50,18 @@ test("a customer can request a booking (status Requested, price from the service
   assert.deepEqual(b.allowed_actions, ["Cancelled"]);
 });
 
-test("creating a booking writes the first status history record and notifies the provider", async () => {
+test("creating a booking writes the first status history record and notifies the provider and the customer", async () => {
   const { svc, adapters } = setup();
   const b = await svc.createBooking(customer, validInput());
   const full = await svc.getBooking(customer, b.id);
   assert.equal(full.status_history.length, 1);
   assert.equal(full.status_history[0].from_status, null);
   assert.equal(full.status_history[0].to_status, "Requested");
-  assert.equal(adapters._notifications.length, 1);
+  assert.equal(adapters._notifications.length, 2);
   assert.equal(adapters._notifications[0].eventType, "Booking Request");
+  assert.equal(adapters._notifications[0].title, "New booking request");
+  assert.equal(adapters._notifications[1].eventType, "Booking Request");
+  assert.equal(adapters._notifications[1].title, "Booking request sent");
 });
 
 test("a provider cannot create a booking, and bad input is rejected", async () => {
