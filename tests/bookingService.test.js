@@ -104,9 +104,9 @@ test("two simultaneous accepts: only one wins", async () => {
 test("only the owner provider can answer, and customers cannot accept", async () => {
   const { svc } = setup();
   const b = await svc.createBooking(customer, validInput());
-  await rejects(svc.acceptBooking(otherProvider, b.id), 403, "FORBIDDEN");
+  await rejects(svc.acceptBooking(otherProvider, b.id), 404, "BOOKING_NOT_FOUND");
   await rejects(svc.acceptBooking(customer, b.id), 403, "FORBIDDEN");
-  await rejects(svc.getBooking(otherCustomer, b.id), 403, "FORBIDDEN");
+  await rejects(svc.getBooking(otherCustomer, b.id), 404, "BOOKING_NOT_FOUND");
 });
 
 test("rejecting needs a reason; the reason is stored and the customer is notified", async () => {

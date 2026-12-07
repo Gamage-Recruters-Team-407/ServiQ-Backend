@@ -35,7 +35,7 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
     if (actor.type === "admin" || actor.type === "system") return;
     if (actor.type === "customer" && actor.customerId && booking.customer_id === actor.customerId) return;
     if (actor.type === "provider" && actor.providerId && booking.provider_id === actor.providerId) return;
-    throw fail(403, "FORBIDDEN", "You do not have access to this booking");
+    throw fail(404, "BOOKING_NOT_FOUND", "Booking not found");
   }
 
   function toView(booking, actor) {
