@@ -1,7 +1,7 @@
 const adminUserService = require("../services/adminUser.service");
 
 async function listUsers(req, res) {
-  const result = await adminUserService.listUsers(req.query);
+  const result = await adminUserService.listUsers(req.validatedQuery);
   res.status(200).json({
     success: true,
     data: result.users,
@@ -48,8 +48,21 @@ async function reviewProviderVerification(req, res) {
   });
 }
 
+async function getProviderBookingCounts(req, res) {
+  const actor = { type: "admin", userId: String(req.user._id ?? req.user.id) };
+  const data = await adminUserService.getProviderBookingCounts(actor);
+  res.status(200).json({ success: true, data });
+}
+
+async function getProviderCategoryNames(req, res) {
+  const data = await adminUserService.getProviderCategoryNames();
+  res.status(200).json({ success: true, data });
+}
+
 module.exports = {
   listUsers,
+  getProviderBookingCounts,
+  getProviderCategoryNames,
   getUserDetails,
   updateUserStatus,
   reviewProviderVerification
