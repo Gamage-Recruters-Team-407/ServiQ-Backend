@@ -1,8 +1,12 @@
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
+const { once } = require("node:events");
+const express = require("express");
 
 const {
   listUsers,
+  getProviderBookingCounts,
+  getProviderCategoryNames,
   getUserDetails,
   updateUserStatus,
   reviewProviderVerification
@@ -12,7 +16,8 @@ const {
   objectIdSchema,
   listUsersQuerySchema,
   updateUserStatusSchema,
-  reviewProviderVerificationSchema
+  reviewProviderVerificationSchema,
+  validateRequest
 } = require("../src/validators/admin.validator");
 const {
   USER_ROLES,
@@ -35,6 +40,24 @@ describe("Admin Validators", () => {
     assert.equal(parsed.limit, 20);
     assert.equal(parsed.sortBy, "created_at");
     assert.equal(parsed.sortOrder, "desc");
+  });
+
+  it("passes Zod-coerced pagination to the controller with the Express query getter", async () => {
+    const app = express();
+    app.get("/", validateRequest(listUsersQuerySchema, "query"), (req, res) => {
+      res.json(req.validatedQuery);
+    });
+    const server = app.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const response = await fetch(`http://127.0.0.1:${server.address().port}/?page=2&search=%20Alice%20`);
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), {
+        page: 2, limit: 20, search: "Alice", sortBy: "created_at", sortOrder: "desc"
+      });
+    } finally {
+      server.close();
+    }
   });
 
   it("requires a valid status and reason >= 3 chars for updateUserStatusSchema", () => {
@@ -111,6 +134,53 @@ describe("Audit Logger", () => {
 });
 
 describe("Admin User & Provider Controls Service", () => {
+  it("returns unique catalogue names for each provider and ignores missing references", async () => {
+    const query = {
+      select: () => query,
+      populate: ({ path, select }) => {
+        assert.equal(path, "service_category_ids");
+        assert.equal(select, "name");
+        return query;
+      },
+      lean: async () => [
+        { _id: "provider-a", service_category_ids: [{ name: "Plumbing" }, null, { name: "Cleaning" }, { name: "Plumbing" }] },
+        { _id: "provider-b", service_category_ids: [] }
+      ]
+    };
+
+    const names = await getProviderCategoryNames({
+      ProviderModel: {
+        find: (filter) => {
+          assert.deepEqual(filter, { "service_category_ids.0": { $exists: true } });
+          return query;
+        }
+      }
+    });
+
+    assert.deepEqual(names, { "provider-a": ["Plumbing", "Cleaning"], "provider-b": [] });
+  });
+
+  it("counts bookings from every page of the booking service by provider ID", async () => {
+    const actor = { type: "admin", userId: "admin-1" };
+    const pages = [
+      [{ provider_id: "provider-a" }, { provider_id: "provider-b" }],
+      [{ provider_id: "provider-a" }, {}]
+    ];
+    const requestedPages = [];
+
+    const counts = await getProviderBookingCounts(actor, {
+      listBookings: async (requestedActor, { page, limit }) => {
+        assert.equal(requestedActor, actor);
+        assert.equal(limit, 50);
+        requestedPages.push(page);
+        return { items: pages[page - 1], pagination: { total_pages: pages.length } };
+      }
+    });
+
+    assert.deepEqual(requestedPages, [1, 2]);
+    assert.deepEqual(counts, { "provider-a": 2, "provider-b": 1 });
+  });
+
   it("lists users with search filter and pagination", async () => {
     let capturedFilter = null;
     const mockUserModel = {
@@ -175,7 +245,29 @@ describe("Admin User & Provider Controls Service", () => {
     );
   });
 
+  it("rejects activation of an unverified provider before writing account changes", async () => {
+    const user = {
+      _id: "provider-user",
+      user_role: USER_ROLES.PROVIDER,
+      account_status: USER_STATUSES.SUSPENDED
+    };
+
+    await assert.rejects(
+      () => updateUserStatus(
+        { userId: user._id, status: USER_STATUSES.ACTIVE, reason: "Reactivate account" },
+        {
+          transaction: (operation) => operation({}),
+          User: { findById: async () => user },
+          Provider: { findOne: async () => ({ verification_status: PROVIDER_VERIFICATION_STATUSES.PENDING }) }
+        }
+      ),
+      (error) => error.statusCode === 409
+    );
+    assert.equal(user.account_status, USER_STATUSES.SUSPENDED);
+  });
+
   it("updates user status, syncs Customer status, and records AuditLog", async () => {
+    const session = {};
     let saved = false;
     let syncedCustomerUpdate = null;
     let auditParams = null;
@@ -184,19 +276,23 @@ describe("Admin User & Provider Controls Service", () => {
       _id: "user-123",
       user_role: USER_ROLES.CUSTOMER,
       account_status: USER_STATUSES.ACTIVE,
-      save: async () => {
+      save: async (options) => {
+        assert.equal(options.session, session);
         saved = true;
       }
     };
 
     const deps = {
+      transaction: (operation) => operation(session),
       User: {
-        findById: () => ({
-          select: async () => fakeUser
-        })
+        findById: async (_id, _projection, options) => {
+          assert.equal(options.session, session);
+          return fakeUser;
+        }
       },
       Customer: {
-        findOneAndUpdate: async (query, update) => {
+        findOneAndUpdate: async (query, update, options) => {
+          assert.equal(options.session, session);
           syncedCustomerUpdate = { query, update };
         }
       },
@@ -219,15 +315,52 @@ describe("Admin User & Provider Controls Service", () => {
     assert.equal(saved, true);
     assert.equal(updated.account_status, USER_STATUSES.SUSPENDED);
     assert.deepEqual(syncedCustomerUpdate, {
-      query: { user_id: "user-123" },
+      query: { user_id: "user-123", account_status: { $ne: USER_STATUSES.SUSPENDED } },
       update: { account_status: USER_STATUSES.SUSPENDED }
     });
+    assert.equal(auditParams.session, session);
     assert.equal(auditParams.action, "UPDATE_USER_STATUS");
     assert.deepEqual(auditParams.previousState, { account_status: USER_STATUSES.ACTIVE });
     assert.deepEqual(auditParams.newState, {
       account_status: USER_STATUSES.SUSPENDED,
       reason: "Repeated no-shows"
     });
+  });
+
+  it("does not commit either status when the audit write fails", async () => {
+    const committed = { user: "Active", profile: "Active" };
+    const pending = { ...committed };
+    const session = {};
+    const user = {
+      _id: "customer-1", user_role: USER_ROLES.CUSTOMER, account_status: "Active",
+      async save(options) {
+        assert.equal(options.session, session);
+        pending.user = this.account_status;
+      }
+    };
+
+    await assert.rejects(() => updateUserStatus(
+      { userId: user._id, status: "Suspended", reason: "Policy violation" },
+      {
+        transaction: async (operation) => {
+          const result = await operation(session);
+          Object.assign(committed, pending);
+          return result;
+        },
+        User: { findById: async () => user },
+        Customer: { findOneAndUpdate: async (_filter, update, options) => {
+          assert.equal(options.session, session);
+          pending.profile = update.account_status;
+          return { account_status: "Active" };
+        } },
+        auditLogger: async ({ session: auditSession }) => {
+          assert.equal(auditSession, session);
+          assert.deepEqual(pending, { user: "Suspended", profile: "Suspended" });
+          throw new Error("Audit write failed");
+        }
+      }
+    ), /Audit write failed/);
+    assert.deepEqual(committed, { user: "Active", profile: "Active" });
   });
 
   it("reviews provider verification, activates pending provider & user, and logs audit", async () => {

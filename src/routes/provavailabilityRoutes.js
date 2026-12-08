@@ -11,7 +11,7 @@ const {
   deleteAvailability,
   getPublicAvailability,
   getProviderAvailability,
-} = require("../controllers/availabilityController");
+} = require("../controllers/provavailabilityController");
 
 // Public: any user can view provider availability
 router.get("/", getPublicAvailability);
