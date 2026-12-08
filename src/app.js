@@ -9,6 +9,9 @@ const customerRoutes = require("./routes/customerRoutes");
 const availabilityRoutes = require("./routes/provavailabilityRoutes");
 const adminRoutes = require("./routes/admin.routes");
 const providerRoutes = require("./routes/providerRoutes");
+// dev 4
+const categoryRoutes = require("./routes/categoryRoutes");
+const serviceRoutes = require("./routes/serviceRoutes");
 // dev 7
 const bookingRoutes = require("./routes/bookingRoutes");
 const { notFoundHandler, errorHandler } = require("./middlewares/errorMiddleware");
@@ -43,6 +46,10 @@ app.use("/api/customers/profile", customerRoutes);
 app.use("/api/availability", availabilityRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/providers", providerRoutes);
+// dev 4
+app.use("/api/categories", categoryRoutes);
+app.use("/api/service-categories", categoryRoutes);
+app.use("/api/services", serviceRoutes);
 //dev 7
 app.use("/api", bookingRoutes);
 app.use(notFoundHandler);

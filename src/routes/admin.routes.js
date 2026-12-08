@@ -2,6 +2,8 @@ const express = require("express");
 const { z } = require("zod");
 const adminDashboardController = require("../controllers/adminDashboard.controller");
 const adminUserController = require("../controllers/adminUser.controller");
+const { categoryController } = require("../controllers/categoryController");
+const { serviceController } = require("../controllers/serviceController");
 const { authenticate, authorizeRoles } = require("../middlewares/authMiddleware");
 const { USER_ROLES } = require("../constants/enums");
 const {
@@ -11,6 +13,15 @@ const {
   reviewProviderVerificationSchema,
   validateRequest
 } = require("../validators/admin.validator");
+const {
+  categoryIdParamSchema,
+  updateCategoryStatusSchema,
+  validateSource
+} = require("../validations/categoryValidation");
+const {
+  serviceIdParamSchema,
+  updateServiceStatusSchema
+} = require("../validations/serviceValidation");
 
 const router = express.Router();
 
@@ -45,6 +56,21 @@ router.patch(
   validateRequest(providerIdParamSchema, "params"),
   validateRequest(reviewProviderVerificationSchema, "body"),
   adminUserController.reviewProviderVerification
+);
+
+// Dev 4: Admin service & category status oversight endpoints
+router.patch(
+  "/categories/:id/status",
+  validateSource(categoryIdParamSchema, "params"),
+  validateSource(updateCategoryStatusSchema, "body"),
+  categoryController.updateCategoryStatus
+);
+
+router.patch(
+  "/services/:id/status",
+  validateSource(serviceIdParamSchema, "params"),
+  validateSource(updateServiceStatusSchema, "body"),
+  serviceController.updateServiceStatus
 );
 
 module.exports = router;

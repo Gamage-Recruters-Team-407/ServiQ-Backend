@@ -121,9 +121,34 @@ function authorizeRoles(...allowedRoles) {
 
 const authenticate = createAuthenticateMiddleware();
 
+function createOptionalAuthenticateMiddleware({ userModel = User } = {}) {
+  return async (req, res, next) => {
+    try {
+      const token = extractBearerToken(req);
+      if (!token || isTokenRevoked(token)) {
+        return next();
+      }
+      const decoded = verifyAccessToken(token);
+      const user = await userModel.findById(decoded.sub);
+      if (user && user.account_status === USER_STATUSES.ACTIVE) {
+        req.user = user;
+        req.authToken = token;
+        req.authClaims = decoded;
+      }
+      return next();
+    } catch {
+      return next();
+    }
+  };
+}
+
+const optionalAuthenticate = createOptionalAuthenticateMiddleware();
+
 module.exports = {
   authenticate,
+  optionalAuthenticate,
   createAuthenticateMiddleware,
+  createOptionalAuthenticateMiddleware,
   authorizeRoles,
   validateBody,
   extractBearerToken,
