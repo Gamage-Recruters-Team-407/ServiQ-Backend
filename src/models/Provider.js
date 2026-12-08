@@ -39,19 +39,17 @@ const providerSchema = new mongoose.Schema(
     coverage_area: {
       cities: [{ type: String, trim: true }],
       regions: [{ type: String, trim: true }],
+      areas: [{ type: String, trim: true }], // NEW: Area / Sub Area (Figma)
       radius_km: { type: Number, default: 25 },
       location: {
-        type: {
-          type: String,
-          enum: ["Point"],
-          default: "Point"
-        },
-        coordinates: {
-          type: [Number], // [longitude, latitude]
-          default: [0, 0]
-        }
+        type: { type: String, enum: ["Point"], default: "Point" },
+        coordinates: { type: [Number], default: [0, 0] } // [longitude, latitude]
       }
     },
+    // NEW: service categories offered (Dev4's ServiceCategory model)
+    service_category_ids: [{ type: mongoose.Schema.Types.ObjectId, ref: "ServiceCategory" }],
+    // NEW: true once Step 1 (profile setup) is saved with all required fields
+    profile_completed: { type: Boolean, default: false, index: true },
     verification_status: {
       type: String,
       enum: Object.values(PROVIDER_VERIFICATION_STATUSES),
@@ -67,30 +65,37 @@ const providerSchema = new mongoose.Schema(
         verified_by: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null }
       }
     ],
+    // NEW: set when admin rejects verification
+    verification_rejection_reason: { type: String, trim: true },
+    verification_reviewed_by: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    verification_reviewed_at: { type: Date, default: null },
     account_status: {
       type: String,
       enum: Object.values(PROVIDER_ACCOUNT_STATUSES),
       default: PROVIDER_ACCOUNT_STATUSES.PENDING,
       index: true
     },
-    rating_average: {
-      type: Number,
-      default: 0,
-      min: 0,
-      max: 5
-    },
-    rating_count: {
-      type: Number,
-      default: 0,
-      min: 0
-    }
+    rating_average: { type: Number, default: 0, min: 0, max: 5 },
+    rating_count: { type: Number, default: 0, min: 0 },
+    // NEW: audit trail of verification / account status changes
+    status_history: [
+      {
+        type: { type: String, enum: ["verification", "account"] },
+        from: { type: String },
+        to: { type: String },
+        reason: { type: String, trim: true },
+        by: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+        by_name: { type: String },
+        at: { type: Date, default: Date.now }
+      }
+    ]
   },
-  {
-    timestamps: { createdAt: "created_at", updatedAt: "updated_at" }
-  }
+  { timestamps: { createdAt: "created_at", updatedAt: "updated_at" } }
 );
 
 providerSchema.index({ "coverage_area.location": "2dsphere" });
 providerSchema.index({ rating_average: -1 });
+// Same registration number cannot be used by two providers (providers without one are ignored)
+providerSchema.index({ "business_information.registration_number": 1 }, { unique: true, sparse: true });
 
 module.exports = mongoose.model("Provider", providerSchema);

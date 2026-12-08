@@ -1,7 +1,9 @@
 const User = require("../models/User");
 const Customer = require("../models/Customer");
 const Provider = require("../models/Provider");
+const ServiceCategory = require("../models/ServiceCategory");
 const AuditLog = require("../models/AuditLog");
+const bookingService = require("./bookingService");
 const {
   USER_ROLES,
   USER_STATUSES,
@@ -57,7 +59,8 @@ async function listUsers(query, deps) {
   }
 
   const skip = (page - 1) * limit;
-  const sort = { [sortBy]: sortOrder === "asc" ? 1 : -1 };
+  const sortDirection = sortOrder === "asc" ? 1 : -1;
+  const sort = { [sortBy]: sortDirection, _id: sortDirection };
 
   const [users, total] = await Promise.all([
     UserModel.find(filter).select("-password").sort(sort).skip(skip).limit(limit),
@@ -115,49 +118,56 @@ async function updateUserStatus({ userId, status, reason, req }, deps) {
     throw new AppError("Administrators cannot suspend or restrict their own account", 400);
   }
 
-  const user = await UserModel.findById(userId).select("-password");
-  if (!user) {
-    throw new AppError("User not found", 404);
-  }
+  const transact = deps?.transaction || ((operation) => UserModel.db.transaction(operation));
+  return transact(async (session) => {
+    const user = await UserModel.findById(userId, "-password", { session });
+    if (!user) {
+      throw new AppError("User not found", 404);
+    }
 
-  const previousStatus = user.account_status;
-  user.account_status = status;
-  await user.save();
+    if (user.user_role === USER_ROLES.PROVIDER && status === USER_STATUSES.ACTIVE) {
+      const profile = await ProviderModel.findOne({ user_id: user._id }, "verification_status", { session });
+      if (profile?.verification_status !== PROVIDER_VERIFICATION_STATUSES.VERIFIED) {
+        throw new AppError("A provider must be verified before activation.", 409);
+      }
+    }
 
-  // Keep linked Customer or Provider account_status synchronized (SRS §23.7)
-  if (
-    user.user_role === USER_ROLES.CUSTOMER &&
-    Object.values(CUSTOMER_STATUSES).includes(status)
-  ) {
-    await CustomerModel.findOneAndUpdate(
-      { user_id: user._id },
-      { account_status: status }
+    const previousStatus = user.account_status;
+    if (previousStatus !== status) {
+      user.account_status = status;
+      await user.save({ session });
+    }
+
+    let linkedProfile;
+    const profileFilter = { user_id: user._id, account_status: { $ne: status } };
+    if (user.user_role === USER_ROLES.CUSTOMER && Object.values(CUSTOMER_STATUSES).includes(status)) {
+      linkedProfile = await CustomerModel.findOneAndUpdate(profileFilter, { account_status: status }, { session });
+    } else if (user.user_role === USER_ROLES.PROVIDER && Object.values(PROVIDER_ACCOUNT_STATUSES).includes(status)) {
+      linkedProfile = await ProviderModel.findOneAndUpdate(profileFilter, { account_status: status }, { session });
+    }
+
+    if (previousStatus === status && !linkedProfile) return user;
+
+    const profileChange = linkedProfile
+      ? { previous: { profile_account_status: linkedProfile.account_status }, current: { profile_account_status: status } }
+      : { previous: {}, current: {} };
+    await auditLogger(
+      {
+        req,
+        session,
+        eventType: AUDIT_EVENT_TYPES.ADMINISTRATIVE_AUDIT,
+        action: "UPDATE_USER_STATUS",
+        resourceType: "User",
+        resourceId: user._id,
+        previousState: { account_status: previousStatus, ...profileChange.previous },
+        newState: { account_status: status, reason, ...profileChange.current },
+        outcome: AUDIT_OUTCOMES.SUCCESS
+      },
+      AuditModel
     );
-  } else if (
-    user.user_role === USER_ROLES.PROVIDER &&
-    Object.values(PROVIDER_ACCOUNT_STATUSES).includes(status)
-  ) {
-    await ProviderModel.findOneAndUpdate(
-      { user_id: user._id },
-      { account_status: status }
-    );
-  }
 
-  await auditLogger(
-    {
-      req,
-      eventType: AUDIT_EVENT_TYPES.ADMINISTRATIVE_AUDIT,
-      action: "UPDATE_USER_STATUS",
-      resourceType: "User",
-      resourceId: user._id,
-      previousState: { account_status: previousStatus },
-      newState: { account_status: status, reason },
-      outcome: AUDIT_OUTCOMES.SUCCESS
-    },
-    AuditModel
-  );
-
-  return user;
+    return user;
+  });
 }
 
 /**
@@ -247,8 +257,39 @@ async function reviewProviderVerification(
   return provider;
 }
 
+async function getProviderCategoryNames({ ProviderModel = Provider } = {}) {
+  const providers = await ProviderModel.find({ "service_category_ids.0": { $exists: true } })
+    .select("service_category_ids")
+    .populate({ path: "service_category_ids", model: ServiceCategory, select: "name" })
+    .lean();
+
+  return Object.fromEntries(providers.map((provider) => [
+    String(provider._id),
+    [...new Set(provider.service_category_ids.map((category) => category?.name).filter(Boolean))]
+  ]));
+}
+
+async function getProviderBookingCounts(actor, { listBookings = bookingService.listBookings } = {}) {
+  const counts = new Map();
+  let totalPages = 1;
+
+  for (let page = 1; page <= totalPages; page += 1) {
+    const result = await listBookings(actor, { page, limit: 50 });
+    for (const booking of result.items) {
+      if (!booking.provider_id) continue;
+      const providerId = String(booking.provider_id);
+      counts.set(providerId, (counts.get(providerId) ?? 0) + 1);
+    }
+    totalPages = result.pagination.total_pages;
+  }
+
+  return Object.fromEntries(counts);
+}
+
 module.exports = {
   listUsers,
+  getProviderBookingCounts,
+  getProviderCategoryNames,
   getUserDetails,
   updateUserStatus,
   reviewProviderVerification

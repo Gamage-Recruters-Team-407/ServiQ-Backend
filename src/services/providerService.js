@@ -24,15 +24,19 @@ function verificationLabel(p) {
     : p.verification_status;
 }
 
+// Dev4's categories are not ready yet. Set to true when the category list is available.
+const REQUIRE_SERVICE_CATEGORY = false;
+
 function isProfileComplete(p) {
   const bi = p.business_information || {};
   const exp = p.experience || {};
   const ca = p.coverage_area || {};
   const businessOk =
     p.provider_type !== PROVIDER_TYPES.BUSINESS || Boolean(bi.business_name && bi.registration_number);
+  const categoryOk = !REQUIRE_SERVICE_CATEGORY || (p.service_category_ids || []).length > 0;
   return Boolean(
-    businessOk && exp.bio && (ca.cities || []).length && (ca.regions || []).length &&
-      (ca.areas || []).length && (p.service_category_ids || []).length
+    businessOk && categoryOk && exp.bio && (ca.cities || []).length && (ca.regions || []).length &&
+      (ca.areas || []).length
   );
 }
 
@@ -63,7 +67,7 @@ function toOwnView(p, user) {
     district: (ca.regions || [])[0] || null,
     area: (ca.areas || [])[0] || null,
     service_category_ids: (p.service_category_ids || []).map(String),
-    profile_completed: Boolean(p.profile_completed),
+    profile_completed: isProfileComplete(p),
     account_status: p.account_status,
     verification_status: verificationLabel(p),
     verification_rejection_reason: p.verification_rejection_reason || null,
@@ -185,4 +189,4 @@ function createProviderService({ UserModel = User, ProviderModel = Provider } = 
 }
 
 const providerService = createProviderService();
-module.exports = { createProviderService, providerService, toOwnView, toPublicView, isProfileComplete, isEligible };
+module.exports = { createProviderService, providerService, toOwnView, toPublicView, isProfileComplete, isEligible,verificationLabel };

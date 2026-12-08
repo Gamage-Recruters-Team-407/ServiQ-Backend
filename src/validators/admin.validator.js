@@ -3,7 +3,11 @@ const {
   USER_ROLES,
   USER_STATUSES,
   PROVIDER_VERIFICATION_STATUSES,
-  PROVIDER_ACCOUNT_STATUSES
+  PROVIDER_ACCOUNT_STATUSES,
+  SERVICE_STATUSES,
+  CATEGORY_STATUSES,
+  AUDIT_EVENT_TYPES,
+  AUDIT_OUTCOMES
 } = require("../constants/enums");
 const AppError = require("../utils/AppError");
 
@@ -12,6 +16,10 @@ const objectIdRegex = /^[0-9a-fA-F]{24}$/;
 const objectIdSchema = z
   .string()
   .regex(objectIdRegex, "Invalid identifier format");
+
+const dashboardSummaryQuerySchema = z.object({
+  period: z.enum(["7d", "30d", "all"]).default("all")
+});
 
 const listUsersQuerySchema = z.object({
   search: z.string().trim().max(100).optional(),
@@ -44,6 +52,59 @@ const reviewProviderVerificationSchema = z.object({
     .max(500, "Reason must be at most 500 characters")
 });
 
+const listAuditLogsQuerySchema = z.object({
+  search: z.string().trim().max(100).optional(),
+  event_type: z.enum(Object.values(AUDIT_EVENT_TYPES)).optional(),
+  outcome: z.enum(Object.values(AUDIT_OUTCOMES)).optional(),
+  classification: z.enum(["all", "significant", "routine"]).default("all"),
+  correlation_reference: z.string().trim().max(100).optional(),
+  resource_type: z.string().trim().max(60).optional(),
+  actor_id: objectIdSchema.optional(),
+  startDate: z.coerce.date().optional(),
+  endDate: z.coerce.date().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  sortOrder: z.enum(["asc", "desc"]).default("desc")
+}).refine(({ startDate, endDate }) => !startDate || !endDate || startDate <= endDate, {
+  message: "End date must be on or after the start date",
+  path: ["endDate"]
+});
+
+const listServicesQuerySchema = z.object({
+  search: z.string().trim().max(100).optional(),
+  categoryId: objectIdSchema.optional(),
+  providerId: objectIdSchema.optional(),
+  status: z.enum(Object.values(SERVICE_STATUSES)).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  sortOrder: z.enum(["asc", "desc"]).default("desc")
+});
+
+const updateServiceStatusSchema = z.object({
+  status: z.enum(Object.values(SERVICE_STATUSES)),
+  reason: z
+    .string()
+    .trim()
+    .min(3, "Reason must be at least 3 characters")
+    .max(500, "Reason must be at most 500 characters")
+});
+
+const listCategoriesQuerySchema = z.object({
+  search: z.string().trim().max(100).optional(),
+  status: z.enum(Object.values(CATEGORY_STATUSES)).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(50)
+});
+
+const updateCategoryStatusSchema = z.object({
+  status: z.enum(Object.values(CATEGORY_STATUSES)),
+  reason: z
+    .string()
+    .trim()
+    .min(3, "Reason must be at least 3 characters")
+    .max(500, "Reason must be at most 500 characters")
+});
+
 /**
  * Express middleware that validates req[source] against a Zod schema.
  *
@@ -60,15 +121,26 @@ function validateRequest(schema, source = "body") {
       }));
       return next(new AppError("Validation failed", 400, "VALIDATION_ERROR", issues));
     }
-    req[source] = result.data;
+    // Express 5 exposes req.query through a read-only getter.
+    if (source === "query") {
+      req.validatedQuery = result.data;
+    } else {
+      req[source] = result.data;
+    }
     return next();
   };
 }
 
 module.exports = {
   objectIdSchema,
+  dashboardSummaryQuerySchema,
   listUsersQuerySchema,
   updateUserStatusSchema,
   reviewProviderVerificationSchema,
+  listAuditLogsQuerySchema,
+  listServicesQuerySchema,
+  updateServiceStatusSchema,
+  listCategoriesQuerySchema,
+  updateCategoryStatusSchema,
   validateRequest
 };

@@ -50,15 +50,18 @@ test("a customer can request a booking (status Requested, price from the service
   assert.deepEqual(b.allowed_actions, ["Cancelled"]);
 });
 
-test("creating a booking writes the first status history record and notifies the provider", async () => {
+test("creating a booking writes the first status history record and notifies the provider and the customer", async () => {
   const { svc, adapters } = setup();
   const b = await svc.createBooking(customer, validInput());
   const full = await svc.getBooking(customer, b.id);
   assert.equal(full.status_history.length, 1);
   assert.equal(full.status_history[0].from_status, null);
   assert.equal(full.status_history[0].to_status, "Requested");
-  assert.equal(adapters._notifications.length, 1);
+  assert.equal(adapters._notifications.length, 2);
   assert.equal(adapters._notifications[0].eventType, "Booking Request");
+  assert.equal(adapters._notifications[0].title, "New booking request");
+  assert.equal(adapters._notifications[1].eventType, "Booking Request");
+  assert.equal(adapters._notifications[1].title, "Booking request sent");
 });
 
 test("a provider cannot create a booking, and bad input is rejected", async () => {
@@ -104,9 +107,9 @@ test("two simultaneous accepts: only one wins", async () => {
 test("only the owner provider can answer, and customers cannot accept", async () => {
   const { svc } = setup();
   const b = await svc.createBooking(customer, validInput());
-  await rejects(svc.acceptBooking(otherProvider, b.id), 403, "FORBIDDEN");
+  await rejects(svc.acceptBooking(otherProvider, b.id), 404, "BOOKING_NOT_FOUND");
   await rejects(svc.acceptBooking(customer, b.id), 403, "FORBIDDEN");
-  await rejects(svc.getBooking(otherCustomer, b.id), 403, "FORBIDDEN");
+  await rejects(svc.getBooking(otherCustomer, b.id), 404, "BOOKING_NOT_FOUND");
 });
 
 test("rejecting needs a reason; the reason is stored and the customer is notified", async () => {
