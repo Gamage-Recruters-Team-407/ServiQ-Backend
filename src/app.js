@@ -7,11 +7,14 @@ const path = require("path");
 const authRoutes = require("./routes/authRoutes");
 const customerRoutes = require("./routes/customerRoutes");
 const availabilityRoutes = require("./routes/provavailabilityRoutes");
+const providerAdminRoutes = require("./routes/providerAdminRoutes");
 const adminRoutes = require("./routes/admin.routes");
 const serviceProgressRoutes = require("./routes/serviceProgressRoutes");
+const transactionRoutes = require("./routes/transactionRoutes");
 const providerRoutes = require("./routes/providerRoutes");
 const bookingRoutes = require("./routes/bookingRoutes");
 const { notFoundHandler, errorHandler } = require("./middlewares/errorMiddleware");
+const reviewRoutes = require("./routes/reviewModule");
 
 const app = express();
 
@@ -41,9 +44,14 @@ app.get("/api/health", (req, res) => {
 app.use("/api/auth", authRoutes);
 app.use("/api/customers/profile", customerRoutes);
 app.use("/api/availability", availabilityRoutes);
+app.use("/api/admin/providers", providerAdminRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/service-progress", serviceProgressRoutes);
+app.use("/api/transactions", transactionRoutes);
+app.use("/api", require("./routes"));
 app.use("/api/providers", providerRoutes);
+app.use("/api/reviews", reviewRoutes);
+//dev 7
 app.use("/api", bookingRoutes);
 app.use(notFoundHandler);
 app.use(errorHandler);
