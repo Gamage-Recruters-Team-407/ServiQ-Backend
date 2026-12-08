@@ -10,4 +10,7 @@ router.use("/notifications", require("./notification.routes"));
 router.use("/commissions", require("./commission.routes"));
 router.use("/commission-rules", require("./commissionRule.routes"));
 
+// Provider module
+router.use("/providers", require("./providerRoutes"));
+
 module.exports = router;
