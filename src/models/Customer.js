@@ -49,6 +49,14 @@ const customerSchema = new mongoose.Schema(
           default: NOTIFICATION_CHANNELS.IN_APP
         }
       ],
+      email_updates: {
+        type: Boolean,
+        default: true
+      },
+      booking_alerts: {
+        type: Boolean,
+        default: true
+      },
       language: {
         type: String,
         default: "en"
