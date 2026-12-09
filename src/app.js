@@ -8,11 +8,13 @@ const path = require("path");
 const routes = require("./routes");
 const authRoutes = require("./routes/authRoutes");
 const customerRoutes = require("./routes/customerRoutes");
-const availabilityRoutes = require("./routes/provavailabilityRoutes");
+const providerScheduleRoutes = require("./routes/providerScheduleRoutes");
 const providerAdminRoutes = require("./routes/providerAdminRoutes");
 const adminRoutes = require("./routes/admin.routes");
 const transactionRoutes = require("./routes/transactionRoutes");
 const providerRoutes = require("./routes/providerRoutes");
+const publicProviderRoutes = require("./routes/publicProviderRoutes");
+// dev 7
 const bookingRoutes = require("./routes/bookingRoutes");
 const { notFoundHandler, errorHandler } = require("./middlewares/errorMiddleware");
 const reviewRoutes = require("./routes/reviewModule");
@@ -45,13 +47,15 @@ app.get("/api/health", (req, res) => {
 
 app.use("/api/auth", authRoutes);
 app.use("/api/customers/profile", customerRoutes);
-app.use("/api/availability", availabilityRoutes);
+app.use("/api/schedules", providerScheduleRoutes);
 app.use("/api/admin/providers", providerAdminRoutes);
 app.use("/api/admin", adminRoutes);
 
 app.use("/api/transactions", transactionRoutes);
 app.use("/api/providers", providerRoutes);
 app.use("/api/reviews", reviewRoutes);
+app.use("/api/publicproviders", publicProviderRoutes);
+//dev 7
 app.use("/api", bookingRoutes);
 
 // Other module routes (notifications, commissions, commission rules)
