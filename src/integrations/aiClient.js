@@ -73,66 +73,7 @@ async function callGemini({
 }
 
 /**
- * Invokes OpenAI-compatible chat completions REST API using native fetch.
- */
-async function callOpenAI({
-  apiKey,
-  model,
-  systemPrompt,
-  userPrompt,
-  history = [],
-  expectJson = false,
-  timeoutMs = 8000,
-  fetchImpl = fetch
-}) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    const messages = [
-      { role: "system", content: systemPrompt },
-      ...history.map((msg) => ({
-        role: msg.role === "assistant" ? "assistant" : "user",
-        content: msg.content
-      })),
-      { role: "user", content: userPrompt }
-    ];
-
-    const body = {
-      model: model.startsWith("gemini") ? "gpt-4o-mini" : model,
-      messages,
-      temperature: expectJson ? 0.1 : 0.4,
-      ...(expectJson ? { response_format: { type: "json_object" } } : {})
-    };
-
-    const response = await fetchImpl("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal
-    });
-
-    if (!response.ok) {
-      throw new Error(`OpenAI API responded with status ${response.status}`);
-    }
-
-    const payload = await response.json();
-    const text = payload?.choices?.[0]?.message?.content;
-    if (!text) {
-      throw new Error("OpenAI API returned empty message content");
-    }
-
-    return text;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/**
- * Creates an AI client adapter with automatic deterministic fallback.
+ * Creates a Gemini AI client adapter with automatic deterministic fallback.
  */
 function createAIClient({ configProvider = getAIConfig, fetchImpl = fetch } = {}) {
   async function invokeProvider({ systemPrompt, userPrompt, history = [], expectJson = false }) {
@@ -141,19 +82,6 @@ function createAIClient({ configProvider = getAIConfig, fetchImpl = fetch } = {}
     if (config.activeProvider === AI_PROVIDERS.GEMINI) {
       return callGemini({
         apiKey: config.geminiApiKey,
-        model: config.model,
-        systemPrompt,
-        userPrompt,
-        history,
-        expectJson,
-        timeoutMs: config.timeoutMs,
-        fetchImpl
-      });
-    }
-
-    if (config.activeProvider === AI_PROVIDERS.OPENAI) {
-      return callOpenAI({
-        apiKey: config.openaiApiKey,
         model: config.model,
         systemPrompt,
         userPrompt,

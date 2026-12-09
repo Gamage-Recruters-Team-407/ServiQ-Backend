@@ -4,7 +4,6 @@
 
 const AI_PROVIDERS = {
   GEMINI: "gemini",
-  OPENAI: "openai",
   HEURISTIC: "heuristic"
 };
 
@@ -57,27 +56,14 @@ const SRI_LANKA_CITIES = Object.freeze([
 ]);
 
 function getAIConfig() {
-  const requestedProvider = (process.env.AI_PROVIDER || AI_PROVIDERS.GEMINI).toLowerCase();
   const geminiApiKey = process.env.GEMINI_API_KEY || "";
-  const openaiApiKey = process.env.OPENAI_API_KEY || "";
-
-  let activeProvider = AI_PROVIDERS.HEURISTIC;
-  if (requestedProvider === AI_PROVIDERS.GEMINI && geminiApiKey) {
-    activeProvider = AI_PROVIDERS.GEMINI;
-  } else if (requestedProvider === AI_PROVIDERS.OPENAI && openaiApiKey) {
-    activeProvider = AI_PROVIDERS.OPENAI;
-  } else if (geminiApiKey) {
-    activeProvider = AI_PROVIDERS.GEMINI;
-  } else if (openaiApiKey) {
-    activeProvider = AI_PROVIDERS.OPENAI;
-  }
+  const activeProvider = geminiApiKey ? AI_PROVIDERS.GEMINI : AI_PROVIDERS.HEURISTIC;
 
   return {
-    requestedProvider,
+    requestedProvider: AI_PROVIDERS.GEMINI,
     activeProvider,
     geminiApiKey,
-    openaiApiKey,
-    model: process.env.AI_MODEL || "gemini-2.0-flash",
+    model: process.env.AI_MODEL || "gemini-3.5-flash-lite",
     timeoutMs: Math.max(1000, Number(process.env.AI_TIMEOUT_MS) || 8000),
     maxRecommendations: Math.min(25, Math.max(1, Number(process.env.AI_MAX_RECOMMENDATIONS) || 10)),
     scoringWeights: DEFAULT_SCORING_WEIGHTS,

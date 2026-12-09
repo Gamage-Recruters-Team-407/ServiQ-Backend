@@ -36,17 +36,14 @@ describe("Dev 19 Phase 1: AI Search & Recommendation Foundation", () => {
       assert.ok(Math.abs(sum - 1.0) < 1e-6);
     });
 
-    it("should default to heuristic provider when API keys are absent", () => {
+    it("should default to heuristic provider when GEMINI_API_KEY is absent", () => {
       const prevGemini = process.env.GEMINI_API_KEY;
-      const prevOpenAI = process.env.OPENAI_API_KEY;
       delete process.env.GEMINI_API_KEY;
-      delete process.env.OPENAI_API_KEY;
 
       const config = getAIConfig();
       assert.equal(config.activeProvider, AI_PROVIDERS.HEURISTIC);
 
       if (prevGemini !== undefined) process.env.GEMINI_API_KEY = prevGemini;
-      if (prevOpenAI !== undefined) process.env.OPENAI_API_KEY = prevOpenAI;
     });
   });
 
