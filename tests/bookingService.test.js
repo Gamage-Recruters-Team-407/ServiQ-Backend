@@ -124,13 +124,14 @@ test("rejecting needs a reason; the reason is stored and the customer is notifie
 });
 
 test("the customer can cancel with a reason; cancelled is final and frees the slot", async () => {
-  const { svc, adapters } = setup();
+    const { svc, adapters, store } = setup();
   const b = await svc.createBooking(customer, validInput());
   await rejects(svc.cancelBooking(customer, b.id, {}), 400, "REASON_REQUIRED");
   const c = await svc.cancelBooking(customer, b.id, { reason: "Plans changed" });
   assert.equal(c.booking_status, "Cancelled");
   assert.equal(c.cancellation_reason, "Plans changed");
-  assert.equal(c.cancelled_by, "u-customer");
+  assert.equal(c.cancelled_by, undefined); // not sent in the response (whitelist)
+  assert.equal((await store.findById(b.id)).cancelled_by, "u-customer"); // still saved in the database
   assert.equal(adapters._reservations.length, 0);
   await rejects(svc.acceptBooking(provider, b.id), 409, "INVALID_STATUS_TRANSITION");
 });

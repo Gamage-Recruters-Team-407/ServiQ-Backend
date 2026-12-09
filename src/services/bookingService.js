@@ -38,14 +38,68 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
     throw fail(404, "BOOKING_NOT_FOUND", "Booking not found");
   }
 
+    // Whitelist: only these booking fields are sent to the frontend and to other modules.
+  // Internal fields (cancelled_by, __v, created_at, updated_at, map coordinates) are never sent.
+  const VIEW_FIELDS = [
+    "booking_reference",
+    "booking_status",
+    "customer_id",
+    "provider_id",
+    "service_id",
+    "service_requirements",
+    "total_amount",
+    "currency",
+    "requested_at",
+    "rejection_reason",
+    "cancellation_reason",
+  ];
+
   function toView(booking, actor) {
-    return {
-      ...booking,
-      id: booking._id,
-      allowed_actions: actor ? getAllowedNextStatuses(booking.booking_status, actor.type) : [],
-      can_modify: actor?.type === "customer" && MODIFIABLE_STATUSES.includes(booking.booking_status),
-    };
+    const view = { id: booking._id, _id: booking._id };
+    for (const key of VIEW_FIELDS) view[key] = booking[key] ?? null;
+    const location = booking.service_location || {};
+    view.service_location = {};
+    for (const key of LOCATION_KEYS) if (location[key] != null) view.service_location[key] = location[key];
+    view.allowed_actions = actor ? getAllowedNextStatuses(booking.booking_status, actor.type) : [];
+    view.can_modify = actor?.type === "customer" && MODIFIABLE_STATUSES.includes(booking.booking_status);
+    return view;
   }
+
+  // Status history without the user id of the person who made the change.
+  const toHistoryView = (h) => ({
+    from_status: h.from_status ?? null,
+    to_status: h.to_status,
+    changed_by_role: h.changed_by_role,
+    reason: h.reason ?? null,
+    changed_at: h.changed_at,
+  });
+
+  // Every booking response is built here: whitelist + names (Task 4) + schedule.
+  // Names and schedules for many bookings are loaded in ONE batch each (never one query per booking).
+  // If the name lookup fails, the names are null and the request still works.
+  async function present(bookings, actor) {
+    const ids = (key) => bookings.map((b) => b[key]);
+    let names = { services: {}, providers: {}, customers: {} };
+    try {
+      names = await adapters.getNames({
+        serviceIds: ids("service_id"),
+        providerIds: ids("provider_id"),
+        customerIds: ids("customer_id"),
+      });
+    } catch (err) {
+      console.error("[booking] name lookup failed:", err.message);
+    }
+    const schedules = await adapters.getSchedules(bookings.map((b) => b._id));
+    return bookings.map((b) => ({
+      ...toView(b, actor),
+      service: { id: b.service_id, name: names.services?.[b.service_id] ?? null },
+      provider: { id: b.provider_id, name: names.providers?.[b.provider_id] ?? null },
+      customer: { id: b.customer_id, name: names.customers?.[b.customer_id] ?? null },
+      schedule: schedules[b._id] ?? null,
+    }));
+  }
+
+  const presentOne = async (booking, actor) => (await present([booking], actor))[0];
 
   // The booking action must not fail even if the notification fails.
   async function notifySafe(payload) {
@@ -125,15 +179,15 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
       title: "Booking request sent",
       message: `Your booking request for ${service.name} was sent to the provider.`,
     });
-    return { ...toView(booking, actor), schedule: { start, end } };
+    return presentOne(booking, actor);
   }
 
   // ---------- Read ----------
   async function getBooking(actor, id) {
     const booking = await loadBooking(id);
     assertParticipant(actor, booking);
-    const [history, schedule] = await Promise.all([store.getHistory(booking._id), adapters.getSchedule(booking._id)]);
-    return { ...toView(booking, actor), schedule, status_history: history };
+    const [view, history] = await Promise.all([presentOne(booking, actor), store.getHistory(booking._id)]);
+    return { ...view, status_history: history.map(toHistoryView) };
   }
 
   async function listBookings(actor, query = {}) {
@@ -166,8 +220,7 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
     filter.statuses = statuses;
 
     const { items, total } = await store.list({ filter, page, limit });
-    const views = [];
-    for (const b of items) views.push({ ...toView(b, actor), schedule: await adapters.getSchedule(b._id) });
+    const views = await present(items, actor);
     return { items: views, pagination: { page, limit, total, total_pages: Math.max(Math.ceil(total / limit), 1) } };
   }
 
@@ -229,7 +282,7 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
         message: `The customer cancelled a booking: ${reason}`,
       });
     }
-    return toView(updated, actor);
+    return presentOne(updated, actor);
   }
 
   const acceptBooking = (actor, id) => transitionStatus(actor, id, S.ACCEPTED);
@@ -265,7 +318,7 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
       title: "Booking updated",
       message: "The customer updated the booking details.",
     });
-    return toView(updated, actor);
+    return presentOne(updated, actor);
   }
 
   // For other modules (Messaging, Reviews, etc.)
