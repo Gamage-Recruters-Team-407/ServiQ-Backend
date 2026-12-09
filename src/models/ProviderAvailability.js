@@ -23,12 +23,12 @@ const providerAvailabilitySchema = new mongoose.Schema(
     start_time: {
       type: String,
       required: true,
-      trim: true // e.g., "09:00"
+      trim: true
     },
     end_time: {
       type: String,
       required: true,
-      trim: true // e.g., "17:00"
+      trim: true
     },
     is_available: {
       type: Boolean,
