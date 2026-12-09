@@ -38,6 +38,25 @@ function createProviderController(service = providerService) {
       } catch (error) {
         return next(error);
       }
+    },
+
+    // Dev6: compare providers by ids (service / price / rating / experience / availability)
+    compareProviders: async (req, res, next) => {
+      try {
+        const ids = String(req.query.ids || "")
+          .split(",")
+          .map((id) => id.trim())
+          .filter(Boolean);
+
+        const data = await service.compareProviders(ids);
+        return res.status(200).json({
+          success: true,
+          message: "Providers compared successfully.",
+          data
+        });
+      } catch (error) {
+        return next(error);
+      }
     }
   };
 }
