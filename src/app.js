@@ -8,6 +8,7 @@ const path = require("path");
 const routes = require("./routes");
 const authRoutes = require("./routes/authRoutes");
 const customerRoutes = require("./routes/customerRoutes");
+const aiRoutes = require("./routes/aiRoutes");
 const providerScheduleRoutes = require("./routes/providerScheduleRoutes");
 const providerAdminRoutes = require("./routes/providerAdminRoutes");
 const adminRoutes = require("./routes/admin.routes");
@@ -47,9 +48,11 @@ app.get("/api/health", (req, res) => {
 
 app.use("/api/auth", authRoutes);
 app.use("/api/customers/profile", customerRoutes);
+app.use("/api/ai", aiRoutes);
 app.use("/api/schedules", providerScheduleRoutes);
 app.use("/api/admin/providers", providerAdminRoutes);
 app.use("/api/admin", adminRoutes);
+app.use("/api/admin", aiRoutes.adminAIRouter);
 
 app.use("/api/transactions", transactionRoutes);
 app.use("/api/providers", providerRoutes);
