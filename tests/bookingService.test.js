@@ -209,3 +209,95 @@ test("a failing notification never breaks the booking action", async () => {
   const b = await svc.createBooking(customer, validInput());
   assert.equal(b.booking_status, "Requested");
 });
+
+
+// ---------- Task 4: names, whitelist and privacy ----------
+
+// Collects every key name inside an object (also inside nested objects and arrays).
+const allKeys = (value, keys = []) => {
+  if (value && typeof value === "object") {
+    for (const [k, v] of Object.entries(value)) {
+      keys.push(k);
+      allKeys(v, keys);
+    }
+  }
+  return keys;
+};
+
+test("booking responses include service, provider and customer names (Task 4)", async () => {
+  const { svc } = setup();
+  const b = await svc.createBooking(customer, validInput());
+  assert.deepEqual(b.service, { id: MOCK_IDS.MOCK_SERVICE_ID, name: "Deep Home Cleaning" });
+  assert.deepEqual(b.provider, { id: MOCK_IDS.MOCK_PROVIDER_ID, name: "Sunil Perera" });
+  assert.deepEqual(b.customer, { id: MOCK_IDS.MOCK_CUSTOMER_ID, name: "Nimal Fernando" });
+
+  const details = await svc.getBooking(customer, b.id);
+  const customerList = await svc.listBookings(customer, {});
+  const providerList = await svc.listBookings(provider, { tab: "requests" });
+  const adminList = await svc.listBookings(admin, {});
+  for (const view of [details, customerList.items[0], providerList.items[0], adminList.items[0]]) {
+    assert.equal(view.service.name, "Deep Home Cleaning");
+    assert.equal(view.provider.name, "Sunil Perera");
+    assert.equal(view.customer.name, "Nimal Fernando");
+  }
+});
+
+test("a missing name is null and the booking is still returned", async () => {
+  const { svc } = setup();
+  const b = await svc.createBooking(otherCustomer, validInput()); // this mock customer has no name
+  assert.deepEqual(b.customer, { id: otherCustomer.customerId, name: null });
+  const details = await svc.getBooking(otherCustomer, b.id);
+  assert.equal(details.customer.name, null);
+  assert.equal(details.booking_status, "Requested");
+});
+
+test("if the name lookup fails, the names are null and the request still works", async () => {
+  const { svc, adapters } = setup();
+  adapters.getNames = async () => {
+    throw new Error("names service is down");
+  };
+  const b = await svc.createBooking(customer, validInput());
+  assert.equal(b.booking_status, "Requested");
+  assert.equal(b.service.name, null);
+  assert.equal(b.provider.name, null);
+  assert.equal(b.customer.name, null);
+});
+
+test("responses send only the whitelisted fields: no email, phone or internal fields", async () => {
+  const { svc } = setup();
+  const b = await svc.createBooking(customer, validInput());
+  await svc.cancelBooking(customer, b.id, { reason: "Plans changed" });
+  const details = await svc.getBooking(admin, b.id);
+
+  const keys = allKeys(details);
+  for (const key of keys) {
+    assert.equal(/email|phone|password/i.test(key), false, `"${key}" must not be in the response`);
+  }
+  for (const key of ["cancelled_by", "created_at", "updated_at", "__v", "changed_by", "location"]) {
+    assert.equal(keys.includes(key), false, `"${key}" must not be in the response`);
+  }
+  assert.deepEqual(Object.keys(details.customer).sort(), ["id", "name"]);
+  assert.deepEqual(Object.keys(details.provider).sort(), ["id", "name"]);
+  assert.deepEqual(Object.keys(details.service).sort(), ["id", "name"]);
+  for (const h of details.status_history) {
+    assert.deepEqual(Object.keys(h).sort(), ["changed_at", "changed_by_role", "from_status", "reason", "to_status"]);
+  }
+});
+
+test("a provider that is Active but not Verified cannot receive a booking", async () => {
+  const { svc, adapters } = setup();
+  const getProvider = adapters.getProvider;
+  adapters.getProvider = async (id) => ({ ...(await getProvider(id)), verification_status: "Under Review" });
+  await rejects(svc.createBooking(customer, validInput()), 409, "PROVIDER_UNAVAILABLE");
+});
+
+// Note: the mock adapters delete the time slot on reject/cancel, so those two are checked
+// with the real database instead. The real adapters keep the time (status "Cancelled").
+test("accept and modify responses include the schedule", async () => {
+  const { svc } = setup();
+  const b = await svc.createBooking(customer, validInput());
+  const accepted = await svc.acceptBooking(provider, b.id);
+  assert.ok(accepted.schedule && accepted.schedule.start, "accept response has a schedule");
+  const modified = await svc.modifyBooking(customer, b.id, { service_requirements: "Bring a ladder" });
+  assert.ok(modified.schedule && modified.schedule.start, "modify response has a schedule");
+});
