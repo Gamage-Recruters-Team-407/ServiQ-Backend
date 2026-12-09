@@ -54,9 +54,7 @@ describe("Admin Dashboard Summary Service", () => {
         });
         return { items, pagination: { total_pages: 5 } };
       },
-      Payment: {
-        countDocuments: async () => 5
-      },
+      countPaymentAttention: async () => 5,
       Payout: {
         countDocuments: async () => 3
       },
@@ -115,7 +113,7 @@ describe("Admin Dashboard Summary Service", () => {
     const auditFilters = [];
     const deps = {
       User: model, Provider: model, Service: model, ServiceCategory: model,
-      Payment: model, Payout: model, Dispute: model,
+      countPaymentAttention: async () => 1, Payout: model, Dispute: model,
       listBookings: async (_actor, { from, to }) => ({
         items: records.filter(({ requested_at }) => {
           const date = new Date(requested_at);
