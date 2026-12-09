@@ -4,6 +4,8 @@ const { z } = require("zod");
 const adminDashboardController = require("../controllers/adminDashboard.controller");
 const adminUserController = require("../controllers/adminUser.controller");
 const adminAuditLogController = require("../controllers/adminAuditLog.controller");
+const adminPaymentMonitoring = require("../controllers/adminPaymentMonitoring.controller");
+const adminProviderFinance = require("../controllers/adminProviderFinance.controller");
 const adminServiceOversightController = require("../controllers/adminServiceOversight.controller");
 const { authenticate, authorizeRoles } = require("../middlewares/authMiddleware");
 const { USER_ROLES } = require("../constants/enums");
@@ -13,6 +15,9 @@ const {
   listUsersQuerySchema,
   updateUserStatusSchema,
   reviewProviderVerificationSchema,
+  listPaymentTransactionsQuerySchema,
+  listPayoutsQuerySchema,
+  listEarningsQuerySchema,
   listAuditLogsQuerySchema,
   listServicesQuerySchema,
   updateServiceStatusSchema,
@@ -44,6 +49,7 @@ router.use(attachCorrelationId, authenticate, authorizeRoles(USER_ROLES.ADMIN));
 const userIdParamSchema = z.object({ userId: objectIdSchema });
 const providerIdParamSchema = z.object({ providerId: objectIdSchema });
 const serviceIdParamSchema = z.object({ serviceId: objectIdSchema });
+const financeIdParamSchema = z.object({ recordId: objectIdSchema });
 const categoryIdParamSchema = z.object({ categoryId: objectIdSchema });
 
 router.get("/provider-booking-counts", adminUserController.getProviderBookingCounts);
@@ -53,6 +59,22 @@ router.get(
   validateRequest(dashboardSummaryQuerySchema, "query"),
   adminDashboardController.getDashboardSummary
 );
+
+router.get(
+  "/payments",
+  validateRequest(listPaymentTransactionsQuerySchema, "query"),
+  adminPaymentMonitoring.listTransactions
+);
+router.get(
+  "/payments/:transactionId",
+  validateRequest(z.object({ transactionId: objectIdSchema }), "params"),
+  adminPaymentMonitoring.getTransaction
+);
+
+router.get("/payouts", validateRequest(listPayoutsQuerySchema, "query"), adminProviderFinance.listPayouts);
+router.get("/payouts/:recordId", validateRequest(financeIdParamSchema, "params"), adminProviderFinance.getPayout);
+router.get("/earnings", validateRequest(listEarningsQuerySchema, "query"), adminProviderFinance.listEarnings);
+router.get("/earnings/:recordId", validateRequest(financeIdParamSchema, "params"), adminProviderFinance.getEarning);
 
 router.get(
   "/audit-logs",
