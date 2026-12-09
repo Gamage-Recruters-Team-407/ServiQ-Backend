@@ -2,6 +2,7 @@ const express = require("express");
 const { z } = require("zod");
 const adminDashboardController = require("../controllers/adminDashboard.controller");
 const adminUserController = require("../controllers/adminUser.controller");
+const analyticsController = require("../controllers/analytics.controller");
 const { authenticate, authorizeRoles } = require("../middlewares/authMiddleware");
 const { USER_ROLES } = require("../constants/enums");
 const {
@@ -11,6 +12,10 @@ const {
   reviewProviderVerificationSchema,
   validateRequest
 } = require("../validators/admin.validator");
+const {
+  analyticsQuerySchema,
+  analyticsExportSchema
+} = require("../validators/analytics.validator");
 
 const router = express.Router();
 
@@ -20,6 +25,36 @@ const userIdParamSchema = z.object({ userId: objectIdSchema });
 const providerIdParamSchema = z.object({ providerId: objectIdSchema });
 
 router.get("/dashboard/summary", adminDashboardController.getDashboardSummary);
+
+router.get(
+  "/analytics/overview",
+  validateRequest(analyticsQuerySchema, "query"),
+  analyticsController.getOverview
+);
+
+router.get(
+  "/analytics/bookings",
+  validateRequest(analyticsQuerySchema, "query"),
+  analyticsController.getBookingReport
+);
+
+router.get(
+  "/analytics/financials",
+  validateRequest(analyticsQuerySchema, "query"),
+  analyticsController.getFinancialReport
+);
+
+router.get(
+  "/analytics/operations",
+  validateRequest(analyticsQuerySchema, "query"),
+  analyticsController.getOperationalReport
+);
+
+router.get(
+  "/analytics/export",
+  validateRequest(analyticsExportSchema, "query"),
+  analyticsController.exportCsv
+);
 
 router.get(
   "/users",
