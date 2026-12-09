@@ -138,7 +138,8 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
       throw fail(400, "PROVIDER_SERVICE_MISMATCH", "This provider does not offer the selected service");
     }
     const provider = await adapters.getProvider(service.provider_id);
-    if (!provider || provider.account_status !== "Active") {
+    // The provider must be Active AND Verified by an admin to receive bookings.
+    if (!provider || provider.account_status !== "Active" || provider.verification_status !== "Verified") {
       throw fail(409, "PROVIDER_UNAVAILABLE", "This provider is not available right now");
     }
 
