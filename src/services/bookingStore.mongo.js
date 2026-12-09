@@ -24,6 +24,7 @@ function toPlain(doc) {
 // session = given -> every function below joins that transaction (made by runInTransaction)
 function createMongoStore({ session = null } = {}) {
   return {
+    session, // the adapters use this to join the same transaction (null outside a transaction)
     async create(data) {
       // booking_reference is random (made by the Booking model). In the very rare case that the
       // same reference already exists (MongoDB error 11000), try again, up to 3 times.

@@ -145,25 +145,34 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
     const slot = await adapters.checkSlot({ provider_id: provider.id, start, end });
     if (!slot.available) throw fail(409, "SLOT_UNAVAILABLE", "This time is no longer available");
 
-    // The price is calculated on the server using the service price. Client-provided amounts are not trusted.
-    const booking = await store.create({
-      customer_id: actor.customerId,
-      provider_id: provider.id,
-      service_id: service.id,
-      service_location: input.service_location || {},
-      service_requirements: input.service_requirements || null,
-      total_amount: service.price.amount,
-      currency: service.price.currency || "LKR",
-    });
-    await adapters.createSchedule({ booking_id: booking._id, provider_id: provider.id, start, end });
-    await store.addHistory({
-      booking_id: booking._id,
-      from_status: null,
-      to_status: S.REQUESTED,
-      changed_by: actor.userId || null,
-      changed_by_role: actor.type,
-      reason: null,
-      note: null,
+        // The booking, its time slot and the first history record are saved together in ONE transaction:
+    // all of them, or none (no booking without a time or a history record).
+    // Notifications are sent after the transaction (below), never inside it.
+    const booking = await store.runInTransaction(async (tx) => {
+      // The price is calculated on the server using the service price. Client-provided amounts are not trusted.
+      const created = await tx.create({
+        customer_id: actor.customerId,
+        provider_id: provider.id,
+        service_id: service.id,
+        service_location: input.service_location || {},
+        service_requirements: input.service_requirements || null,
+        total_amount: service.price.amount,
+        currency: service.price.currency || "LKR",
+      });
+      await adapters.createSchedule(
+        { booking_id: created._id, provider_id: provider.id, start, end },
+        { session: tx.session }
+      );
+      await tx.addHistory({
+        booking_id: created._id,
+        from_status: null,
+        to_status: S.REQUESTED,
+        changed_by: actor.userId || null,
+        changed_by_role: actor.type,
+        reason: null,
+        note: null,
+      });
+      return created;
     });
     await notifySafe({
       recipientId: provider.user_id,
@@ -248,22 +257,29 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
       patch.cancelled_by = actor.userId || null;
     }
 
-    // Prevent simultaneous conflicting updates: the status changes only if it is still `from`.
-    const updated = await store.transition(booking._id, [from], patch);
+    // The status change, its history record and freeing the time slot are saved together
+    // in ONE transaction: all of them, or none.
+    const updated = await store.runInTransaction(async (tx) => {
+      // Prevent simultaneous conflicting updates: the status changes only if it is still `from`.
+      const changed = await tx.transition(booking._id, [from], patch);
+      if (!changed) return null; // someone else changed this booking first
+      await tx.addHistory({
+        booking_id: booking._id,
+        from_status: from,
+        to_status: toStatus,
+        changed_by: actor.userId || null,
+        changed_by_role: actor.type,
+        reason: reason || null,
+        note: meta.note || null,
+      });
+      if (toStatus === S.REJECTED || toStatus === S.CANCELLED) {
+        await adapters.releaseSchedule(booking._id, { session: tx.session });
+      }
+      return changed;
+    });
     if (!updated) {
       throw fail(409, "BOOKING_STATUS_CHANGED", "This booking was just updated by someone else. Please refresh.");
     }
-    await store.addHistory({
-      booking_id: booking._id,
-      from_status: from,
-      to_status: toStatus,
-      changed_by: actor.userId || null,
-      changed_by_role: actor.type,
-      reason: reason || null,
-      note: meta.note || null,
-    });
-
-    if (toStatus === S.REJECTED || toStatus === S.CANCELLED) await adapters.releaseSchedule(booking._id);
 
     if (toStatus === S.ACCEPTED || toStatus === S.REJECTED) {
       await notifySafe({
