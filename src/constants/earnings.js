@@ -1,6 +1,6 @@
 const { EARNINGS_STATUSES: S } = require("./enums");
 
-// Allowed earnings status transitions (SRS §21.5).
+
 const EARNINGS_STATUS_TRANSITIONS = {
   [S.PENDING]: [S.CALCULATED, S.ON_HOLD, S.REVERSED],
   [S.CALCULATED]: [

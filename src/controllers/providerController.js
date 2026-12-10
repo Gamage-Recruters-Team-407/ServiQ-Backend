@@ -1,0 +1,46 @@
+const { providerService } = require("../services/providerService");
+const { AppError } = require("../utils/authUtils");
+
+function createProviderController(service = providerService) {
+  return {
+    getMyProfile: async (req, res, next) => {
+      try {
+        const data = await service.getMyProfile(req.user._id);
+        return res.status(200).json({ success: true, message: "Provider profile retrieved successfully.", data });
+      } catch (error) {
+        return next(error);
+      }
+    },
+
+    updateMyProfile: async (req, res, next) => {
+      try {
+        const data = await service.updateMyProfile(req.user._id, req.validatedBody);
+        return res.status(200).json({ success: true, message: "Provider profile updated successfully.", data });
+      } catch (error) {
+        return next(error);
+      }
+    },
+
+    uploadPhoto: async (req, res, next) => {
+      try {
+        if (!req.file) throw new AppError("Choose a photo to upload.", 400, "PHOTO_REQUIRED");
+        const data = await service.updateProfileImage(req.user._id, `/uploads/providers/${req.file.filename}`);
+        return res.status(200).json({ success: true, message: "Profile photo updated successfully.", data });
+      } catch (error) {
+        return next(error);
+      }
+    },
+
+    getPublicProfile: async (req, res, next) => {
+      try {
+        const data = await service.getPublicProfile(req.params.id, req.user);
+        return res.status(200).json({ success: true, message: "Provider retrieved successfully.", data });
+      } catch (error) {
+        return next(error);
+      }
+    }
+  };
+}
+
+const providerController = createProviderController();
+module.exports = { createProviderController, providerController };
