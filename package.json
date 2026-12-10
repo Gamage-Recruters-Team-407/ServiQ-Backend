@@ -1,3 +1,4 @@
+
 {
   "name": "serviq-backend",
   "version": "1.0.0",
@@ -30,7 +31,7 @@
     "mongoose": "^9.11.3",
     "morgan": "^1.12.1",
     "multer": "^2.5.0",
-    "nodemailer": "^10.6.1",
+    "nodemailer": "^10.6.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {
