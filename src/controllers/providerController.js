@@ -3,6 +3,14 @@ const { AppError } = require("../utils/authUtils");
 
 function createProviderController(service = providerService) {
   return {
+        listCategories: async (req, res, next) => {
+      try {
+        const data = await service.listServiceCategories();
+        return res.status(200).json({ success: true, message: "Service categories retrieved successfully.", data });
+      } catch (error) {
+        return next(error);
+      }
+    },
     getMyProfile: async (req, res, next) => {
       try {
         const data = await service.getMyProfile(req.user._id);
@@ -35,6 +43,25 @@ function createProviderController(service = providerService) {
       try {
         const data = await service.getPublicProfile(req.params.id, req.user);
         return res.status(200).json({ success: true, message: "Provider retrieved successfully.", data });
+      } catch (error) {
+        return next(error);
+      }
+    },
+
+    // Dev6: compare providers by ids (service / price / rating / experience / availability)
+    compareProviders: async (req, res, next) => {
+      try {
+        const ids = String(req.query.ids || "")
+          .split(",")
+          .map((id) => id.trim())
+          .filter(Boolean);
+
+        const data = await service.compareProviders(ids);
+        return res.status(200).json({
+          success: true,
+          message: "Providers compared successfully.",
+          data
+        });
       } catch (error) {
         return next(error);
       }
