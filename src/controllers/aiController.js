@@ -105,7 +105,7 @@ function createAIController({
     const reqMeta = extractRequestMeta(req);
 
     try {
-      const { category, location, maxBudget, limit, query } = req.query || {};
+      const { category, location, maxBudget, limit, query, sortBy } = req.query || {};
       const parsedLimit = Math.min(25, Math.max(1, Number(limit) || 5));
 
       let intent;
@@ -151,7 +151,8 @@ function createAIController({
 
       const candidates = await catalogService.fetchActiveCandidates();
       const recommended = searchService.rankProviderCandidates(candidates, intent, {
-        limit: parsedLimit
+        limit: parsedLimit,
+        sortBy: sortBy === "rating" ? "rating" : "match"
       });
 
       const fallbackUsed = intent.source === "heuristic";
