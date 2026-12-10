@@ -14,6 +14,14 @@ function parse(schema, data) {
   return r.data;
 }
 
+// A booking id that is not a valid MongoDB id can never exist, so it is "not found" (404).
+// This is the same answer as for a booking that does not exist or belongs to someone else.
+function bookingIdFrom(req) {
+  const r = v.idParamSchema.safeParse(req.params ?? {});
+  if (!r.success) throw new AppError("Booking not found", 404, "BOOKING_NOT_FOUND");
+  return r.data.id;
+}
+
 const idOf = (p) => (p ? String(p.id || p._id) : null);
 
 // req.user (from JWT) -> actor used by the service layer
@@ -49,12 +57,12 @@ exports.listMyBookings = wrap(async (req, res) => {
 });
 
 exports.getBooking = wrap(async (req, res) => {
-  const { id } = parse(v.idParamSchema, req.params);
+  const id = bookingIdFrom(req);
   ok(res, await bookingService.getBooking(await actorFrom(req), id));
 });
 
 exports.modifyBooking = wrap(async (req, res) => {
-  const { id } = parse(v.idParamSchema, req.params);
+  const id = bookingIdFrom(req);
   const body = req.body || {};
   // date/time changes are not allowed here (Reschedule module) - let the service say so
   if (body.slot || body.scheduled_start || body.scheduled_end) {
@@ -65,7 +73,7 @@ exports.modifyBooking = wrap(async (req, res) => {
 });
 
 exports.cancelBooking = wrap(async (req, res) => {
-  const { id } = parse(v.idParamSchema, req.params);
+  const id = bookingIdFrom(req);
   const { reason } = parse(v.reasonSchema, req.body);
   ok(res, await bookingService.transitionStatus(await actorFrom(req), id, "Cancelled", { reason }));
 });
@@ -76,12 +84,12 @@ exports.listProviderBookings = wrap(async (req, res) => {
 });
 
 exports.acceptBooking = wrap(async (req, res) => {
-  const { id } = parse(v.idParamSchema, req.params);
+  const id = bookingIdFrom(req);
   ok(res, await bookingService.transitionStatus(await actorFrom(req), id, "Accepted", {}));
 });
 
 exports.rejectBooking = wrap(async (req, res) => {
-  const { id } = parse(v.idParamSchema, req.params);
+  const id = bookingIdFrom(req);
   const { reason } = parse(v.reasonSchema, req.body);
   ok(res, await bookingService.transitionStatus(await actorFrom(req), id, "Rejected", { reason }));
 });
