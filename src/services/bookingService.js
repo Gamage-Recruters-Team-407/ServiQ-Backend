@@ -39,7 +39,7 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
   }
 
     // Whitelist: only these booking fields are sent to the frontend and to other modules.
-  // Internal fields (cancelled_by, __v, created_at, updated_at, map coordinates) are never sent.
+  // Internal fields (cancelled_by, __v, created_at, map coordinates) are never sent.
   const VIEW_FIELDS = [
     "booking_reference",
     "booking_status",
@@ -50,6 +50,7 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
     "total_amount",
     "currency",
     "requested_at",
+    "updated_at", // the reviews pages show it as the date of a completed booking
     "rejection_reason",
     "cancellation_reason",
   ];

@@ -273,9 +273,10 @@ test("responses send only the whitelisted fields: no email, phone or internal fi
   for (const key of keys) {
     assert.equal(/email|phone|password/i.test(key), false, `"${key}" must not be in the response`);
   }
-  for (const key of ["cancelled_by", "created_at", "updated_at", "__v", "changed_by", "location"]) {
+  for (const key of ["cancelled_by", "created_at", "__v", "changed_by", "location"]) {
     assert.equal(keys.includes(key), false, `"${key}" must not be in the response`);
   }
+  assert.ok("updated_at" in details, "updated_at is sent (the reviews pages use it)");
   assert.deepEqual(Object.keys(details.customer).sort(), ["id", "name"]);
   assert.deepEqual(Object.keys(details.provider).sort(), ["id", "name"]);
   assert.deepEqual(Object.keys(details.service).sort(), ["id", "name"]);
