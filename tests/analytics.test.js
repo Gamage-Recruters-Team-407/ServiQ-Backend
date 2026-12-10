@@ -20,12 +20,24 @@ function createMockDeps() {
       booking_reference: "BKG-20261207-AABBCC",
       booking_status: "Completed",
       service_location: { city: "Colombo" },
-      createdAt: new Date("2026-12-01T10:00:00Z")
+      created_at: new Date("2026-12-01T10:00:00Z")
     }
   ];
 
   const createQueryChain = (result) => ({
     select: () => ({
+      populate: () => ({
+        sort: () => ({
+          skip: () => ({
+            limit: () => ({
+              lean: async () => result
+            })
+          }),
+          limit: () => ({
+            lean: async () => result
+          })
+        })
+      }),
       sort: () => ({
         skip: () => ({
           limit: () => ({
@@ -145,7 +157,7 @@ describe("Analytics Service (Dev18)", () => {
 
   it("exports CSV reports cleanly", async () => {
     const csv = await exportAnalyticsCsv("bookings", { period: "30d" }, createMockDeps());
-    assert.ok(csv.includes("Booking Reference,Status,City,Created At"));
-    assert.ok(csv.includes("BKG-20261207-AABBCC,Completed,Colombo"));
+    assert.ok(csv.includes("Booking Reference,City,Address,Amount (LKR),Status,Created At"));
+    assert.ok(csv.includes("BKG-20261207-AABBCC,Colombo"));
   });
 });

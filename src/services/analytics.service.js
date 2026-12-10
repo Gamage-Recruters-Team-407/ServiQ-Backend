@@ -39,6 +39,58 @@ const defaultModels = {
 
 const MONTH_LABELS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+const ANALYTICS_CACHE_TTL_MS = 15_000;
+const ANALYTICS_CACHE_MAX_ENTRIES = 100;
+const analyticsCache = new Map();
+const inflightAnalyticsRequests = new Map();
+
+function buildAnalyticsCacheKey(scope, filters = {}) {
+  const { refresh, ...stableFilters } = filters || {};
+  const sortedKeys = Object.keys(stableFilters).sort();
+  const normalized = {};
+  for (const key of sortedKeys) {
+    if (stableFilters[key] !== undefined && stableFilters[key] !== "") {
+      normalized[key] = stableFilters[key];
+    }
+  }
+  return `${scope}:${JSON.stringify(normalized)}`;
+}
+
+async function withAnalyticsCache(scope, filters, deps, loader) {
+  // Always bypass cache for injected mock deps (unit tests) or explicit manual refresh
+  if (deps !== defaultModels || filters?.refresh === "true") {
+    return loader();
+  }
+
+  const key = buildAnalyticsCacheKey(scope, filters);
+  const now = Date.now();
+  const cached = analyticsCache.get(key);
+  if (cached && cached.expiresAt > now) {
+    return cached.value;
+  }
+
+  if (inflightAnalyticsRequests.has(key)) {
+    return inflightAnalyticsRequests.get(key);
+  }
+
+  const promise = Promise.resolve()
+    .then(loader)
+    .then((value) => {
+      if (analyticsCache.size >= ANALYTICS_CACHE_MAX_ENTRIES) {
+        const oldestKey = analyticsCache.keys().next().value;
+        analyticsCache.delete(oldestKey);
+      }
+      analyticsCache.set(key, { value, expiresAt: Date.now() + ANALYTICS_CACHE_TTL_MS });
+      return value;
+    })
+    .finally(() => {
+      inflightAnalyticsRequests.delete(key);
+    });
+
+  inflightAnalyticsRequests.set(key, promise);
+  return promise;
+}
+
 function resolveDateRange(filters = {}) {
   const now = new Date();
   if (filters.startDate || filters.endDate) {
@@ -55,7 +107,7 @@ function resolveDateRange(filters = {}) {
 
 function buildCreatedAtFilter(filters = {}) {
   const { start, end } = resolveDateRange(filters);
-  return { createdAt: { $gte: start, $lte: end } };
+  return { created_at: { $gte: start, $lte: end } };
 }
 
 function escapeCsvCell(value) {
@@ -84,7 +136,8 @@ async function resolveCategoryServiceIds(filters, models) {
 }
 
 async function getOverviewAnalytics(filters = {}, deps = defaultModels) {
-  const models = { ...defaultModels, ...deps };
+  return withAnalyticsCache("overview", filters, deps, async () => {
+    const models = { ...defaultModels, ...deps };
   const dateFilter = buildCreatedAtFilter(filters);
   const bookingFilter = { ...dateFilter };
   if (filters.bookingStatus) bookingFilter.booking_status = filters.bookingStatus;
@@ -95,11 +148,27 @@ async function getOverviewAnalytics(filters = {}, deps = defaultModels) {
   }
 
   const openDisputeStatuses = [
-    DISPUTE_STATUSES.OPEN,
+    DISPUTE_STATUSES.SUBMITTED,
     DISPUTE_STATUSES.UNDER_REVIEW,
-    DISPUTE_STATUSES.ESCALATED,
-    DISPUTE_STATUSES.AWAITING_RESPONSE
+    DISPUTE_STATUSES.IN_INVESTIGATION,
+    DISPUTE_STATUSES.ESCALATED
   ].filter(Boolean);
+
+  const TIMEZONE = "Asia/Colombo";
+  const groupByDay = filters.period === "7d" || filters.period === "30d";
+  const trendGroupId = groupByDay
+    ? {
+        year: { $year: { date: "$created_at", timezone: TIMEZONE } },
+        month: { $month: { date: "$created_at", timezone: TIMEZONE } },
+        day: { $dayOfMonth: { date: "$created_at", timezone: TIMEZONE } }
+      }
+    : {
+        year: { $year: { date: "$created_at", timezone: TIMEZONE } },
+        month: { $month: { date: "$created_at", timezone: TIMEZONE } }
+      };
+  const trendSort = groupByDay
+    ? { "_id.year": 1, "_id.month": 1, "_id.day": 1 }
+    : { "_id.year": 1, "_id.month": 1 };
 
   const [
     totalUsers,
@@ -113,7 +182,7 @@ async function getOverviewAnalytics(filters = {}, deps = defaultModels) {
   ] = await Promise.all([
     models.User.countDocuments({ user_role: USER_ROLES.CUSTOMER }),
     models.Provider.countDocuments(),
-    models.Booking.countDocuments(bookingFilter),
+    models.Booking.countDocuments(),
     models.Dispute.countDocuments(
       openDisputeStatuses.length ? { dispute_status: { $in: openDisputeStatuses } } : {}
     ),
@@ -129,21 +198,23 @@ async function getOverviewAnalytics(filters = {}, deps = defaultModels) {
       { $match: bookingFilter },
       {
         $group: {
-          _id: { year: { $year: "$createdAt" }, month: { $month: "$createdAt" } },
+          _id: trendGroupId,
           count: { $sum: 1 }
         }
       },
-      { $sort: { "_id.year": 1, "_id.month": 1 } }
+      { $sort: trendSort }
     ]),
-    models.Booking.find(bookingFilter)
-      .select("booking_reference booking_status createdAt customer_id service_id")
-      .sort({ createdAt: -1 })
+    models.Booking.find(filters.bookingStatus ? { booking_status: filters.bookingStatus } : {})
+      .select("booking_reference booking_status created_at service_location.city")
+      .sort({ created_at: -1, _id: -1 })
       .limit(10)
       .lean()
   ]);
 
   const monthlyTrend = (monthlyBookingsAgg || []).map((item) => ({
-    month: `${MONTH_LABELS[(item._id.month || 1) - 1]} ${item._id.year}`,
+    month: groupByDay && item._id.day
+      ? `${MONTH_LABELS[(item._id.month || 1) - 1]} ${item._id.day}`
+      : `${MONTH_LABELS[(item._id.month || 1) - 1]} ${item._id.year}`,
     value: item.count
   }));
 
@@ -159,12 +230,16 @@ async function getOverviewAnalytics(filters = {}, deps = defaultModels) {
     monthlyTrend,
     recentBookings: recentBookings || []
   };
+  });
 }
 
 async function getBookingReports(filters = {}, deps = defaultModels) {
-  const models = { ...defaultModels, ...deps };
-  const dateFilter = buildCreatedAtFilter(filters);
-  const bookingFilter = { ...dateFilter };
+  return withAnalyticsCache("bookings", filters, deps, async () => {
+    const models = { ...defaultModels, ...deps };
+  const bookingFilter = {};
+  if (filters.startDate || filters.endDate) {
+    Object.assign(bookingFilter, buildCreatedAtFilter(filters));
+  }
   if (filters.bookingStatus) bookingFilter.booking_status = filters.bookingStatus;
 
   const serviceIds = await resolveCategoryServiceIds(filters, models);
@@ -184,10 +259,11 @@ async function getBookingReports(filters = {}, deps = defaultModels) {
     ]),
     models.Booking.aggregate([
       { $match: bookingFilter },
+      { $group: { _id: "$service_id", count: { $sum: 1 } } },
       {
         $lookup: {
           from: "services",
-          localField: "service_id",
+          localField: "_id",
           foreignField: "_id",
           as: "service"
         }
@@ -204,15 +280,15 @@ async function getBookingReports(filters = {}, deps = defaultModels) {
       { $unwind: { path: "$category", preserveNullAndEmptyArrays: true } },
       {
         $group: {
-          _id: { $ifNull: ["$category.category_name", "Uncategorized"] },
-          count: { $sum: 1 }
+          _id: { $ifNull: ["$category.name", { $ifNull: ["$category.category_name", "Uncategorized"] }] },
+          count: { $sum: "$count" }
         }
       },
-      { $sort: { count: -1 } }
+      { $sort: { count: -1, _id: 1 } }
     ]),
     models.Booking.find(bookingFilter)
-      .select("booking_reference booking_status service_location createdAt customer_id provider_id service_id")
-      .sort({ createdAt: -1 })
+      .select("booking_reference booking_status service_location total_amount created_at customer_id provider_id service_id")
+      .sort({ created_at: -1, _id: -1 })
       .skip(skip)
       .limit(limit)
       .lean(),
@@ -225,15 +301,34 @@ async function getBookingReports(filters = {}, deps = defaultModels) {
     bookings: bookings || [],
     pagination: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 }
   };
+  });
 }
 
 async function getFinancialReports(filters = {}, deps = defaultModels) {
-  const models = { ...defaultModels, ...deps };
+  return withAnalyticsCache("financials", filters, deps, async () => {
+    const models = { ...defaultModels, ...deps };
   const dateFilter = buildCreatedAtFilter(filters);
-  const paymentFilter = { ...dateFilter };
+  const summaryDateFilter = filters.startDate || filters.endDate ? dateFilter : {};
+  const paymentFilter = { ...summaryDateFilter };
   if (filters.paymentStatus) paymentFilter.payment_status = filters.paymentStatus;
 
-  const [paymentSummary, commissionSummary, earningsSummary, payoutSummary] = await Promise.all([
+  const TIMEZONE = "Asia/Colombo";
+  const groupByDay = filters.period === "7d" || filters.period === "30d";
+  const trendGroupId = groupByDay
+    ? {
+        year: { $year: { date: "$created_at", timezone: TIMEZONE } },
+        month: { $month: { date: "$created_at", timezone: TIMEZONE } },
+        day: { $dayOfMonth: { date: "$created_at", timezone: TIMEZONE } }
+      }
+    : {
+        year: { $year: { date: "$created_at", timezone: TIMEZONE } },
+        month: { $month: { date: "$created_at", timezone: TIMEZONE } }
+      };
+  const trendSort = groupByDay
+    ? { "_id.year": 1, "_id.month": 1, "_id.day": 1 }
+    : { "_id.year": 1, "_id.month": 1 };
+
+  const [paymentSummary, commissionSummary, earningsSummary, payoutSummary, revenueTrendAgg] = await Promise.all([
     models.Payment.aggregate([
       { $match: paymentFilter },
       {
@@ -242,10 +337,11 @@ async function getFinancialReports(filters = {}, deps = defaultModels) {
           count: { $sum: 1 },
           totalAmount: { $sum: "$amount" }
         }
-      }
+      },
+      { $sort: { totalAmount: -1, _id: 1 } }
     ]),
     models.Commission.aggregate([
-      { $match: dateFilter },
+      { $match: summaryDateFilter },
       {
         $group: {
           _id: "$commission_status",
@@ -253,27 +349,35 @@ async function getFinancialReports(filters = {}, deps = defaultModels) {
           grossAmount: { $sum: "$gross_amount" },
           commissionAmount: { $sum: "$commission_amount" }
         }
-      }
+      },
+      { $sort: { commissionAmount: -1, _id: 1 } }
     ]),
     models.Earnings.aggregate([
-      { $match: dateFilter },
+      { $match: summaryDateFilter },
       {
         $group: {
           _id: "$earnings_status",
           count: { $sum: 1 },
-          netAmount: { $sum: "$net_earnings" }
+          netAmount: { $sum: { $ifNull: ["$earnings_amount", "$net_earnings"] } }
         }
-      }
+      },
+      { $sort: { netAmount: -1, _id: 1 } }
     ]),
     models.Payout.aggregate([
-      { $match: dateFilter },
+      { $match: summaryDateFilter },
       {
         $group: {
           _id: "$payout_status",
           count: { $sum: 1 },
           totalAmount: { $sum: "$payout_amount" }
         }
-      }
+      },
+      { $sort: { totalAmount: -1, _id: 1 } }
+    ]),
+    models.Payment.aggregate([
+      { $match: { ...dateFilter, payment_status: PAYMENT_STATUSES.SUCCESSFUL } },
+      { $group: { _id: trendGroupId, total: { $sum: "$amount" } } },
+      { $sort: trendSort }
     ])
   ]);
 
@@ -298,26 +402,42 @@ async function getFinancialReports(filters = {}, deps = defaultModels) {
       status: po._id || "Unknown",
       count: po.count,
       totalAmount: po.totalAmount || 0
+    })),
+    revenueTrend: (revenueTrendAgg || []).map((item) => ({
+      label: groupByDay && item._id.day
+        ? `${MONTH_LABELS[(item._id.month || 1) - 1]} ${item._id.day}`
+        : `${MONTH_LABELS[(item._id.month || 1) - 1]} ${item._id.year}`,
+      value: item.total || 0
     }))
   };
+  });
 }
 
 async function getOperationalReports(filters = {}, deps = defaultModels) {
-  const models = { ...defaultModels, ...deps };
-  const dateFilter = buildCreatedAtFilter(filters);
+  return withAnalyticsCache("operations", filters, deps, async () => {
+    const models = { ...defaultModels, ...deps };
+  const dateFilter = filters.startDate || filters.endDate ? buildCreatedAtFilter(filters) : {};
 
   const [
     userStatuses,
+    userRoleSummary,
     providerVerifications,
     reviewAgg,
     disputeBreakdown
   ] = await Promise.all([
     models.User.aggregate([
       { $match: dateFilter },
-      { $group: { _id: "$account_status", count: { $sum: 1 } } }
+      { $group: { _id: "$account_status", count: { $sum: 1 } } },
+      { $sort: { count: -1, _id: 1 } }
+    ]),
+    models.User.aggregate([
+      { $match: dateFilter },
+      { $group: { _id: "$user_role", count: { $sum: 1 } } },
+      { $sort: { count: -1 } }
     ]),
     models.Provider.aggregate([
-      { $group: { _id: "$verification_status", count: { $sum: 1 } } }
+      { $group: { _id: "$verification_status", count: { $sum: 1 } } },
+      { $sort: { count: -1, _id: 1 } }
     ]),
     models.Review.aggregate([
       { $match: dateFilter },
@@ -336,12 +456,14 @@ async function getOperationalReports(filters = {}, deps = defaultModels) {
           _id: { status: "$dispute_status", category: "$dispute_category" },
           count: { $sum: 1 }
         }
-      }
+      },
+      { $sort: { count: -1, "_id.category": 1 } }
     ])
   ]);
 
   return {
     userStatuses: (userStatuses || []).map((u) => ({ status: u._id || USER_STATUSES.ACTIVE, count: u.count })),
+    userRoles: (userRoleSummary || []).map((r) => ({ role: r._id || "Unknown", count: r.count })),
     providerVerifications: (providerVerifications || []).map((p) => ({
       status: p._id || PROVIDER_VERIFICATION_STATUSES.PENDING,
       count: p.count
@@ -356,43 +478,99 @@ async function getOperationalReports(filters = {}, deps = defaultModels) {
       count: d.count
     }))
   };
+  });
 }
 
 async function exportAnalyticsCsv(reportType = "overview", filters = {}, deps = defaultModels) {
+  const liveFilters = { ...filters, refresh: "true" };
   if (reportType === "bookings") {
-    const data = await getBookingReports({ ...filters, page: 1, limit: 100 }, deps);
-    return toCsv(
-      ["Booking Reference", "Status", "City", "Created At"],
-      data.bookings.map((b) => [
-        b.booking_reference,
-        b.booking_status,
+    const data = await getBookingReports({ ...liveFilters, page: 1, limit: 100 }, deps);
+    const totalAmountSum = data.bookings.reduce((sum, b) => sum + Number(b.total_amount || 0), 0);
+    const exportedCount = data.bookings.length || 1;
+    const avgAmount = Math.round(totalAmountSum / exportedCount);
+    const completedCount = (data.statusBreakdown || []).find((s) => s.status === "Completed")?.count || 0;
+    const totalAll = data.pagination?.total || data.bookings.length || 1;
+    const completionRate = `${Math.round((completedCount / totalAll) * 1000) / 10}%`;
+
+    const cityCounts = {};
+    for (const b of data.bookings) {
+      const city = b.service_location?.city || "Unknown";
+      cityCounts[city] = (cityCounts[city] || 0) + 1;
+    }
+    const cityRows = Object.entries(cityCounts)
+      .sort((a, b) => b[1] - a[1])
+      .map(([city, count]) => [city, count]);
+
+    const rows = [
+      ...data.bookings.map((b) => [
+        b.booking_reference || "",
         b.service_location?.city || "",
-        b.createdAt ? new Date(b.createdAt).toISOString() : ""
-      ])
+        b.service_location?.address || "",
+        b.total_amount ?? 0,
+        b.booking_status || "",
+        b.created_at ? new Date(b.created_at).toISOString() : ""
+      ]),
+      [],
+      ["Summary"],
+      ["Total Bookings", data.pagination?.total ?? data.bookings.length, "Total Amount (LKR)", totalAmountSum, "Avg Booking (LKR)", avgAmount],
+      ["Completion Rate", completionRate],
+      [],
+      ["Status Breakdown", "Count"],
+      ...(data.statusBreakdown || []).map((s) => [s.status, s.count]),
+      [],
+      ["Category Breakdown", "Count"],
+      ...(data.categoryBreakdown || []).map((c) => [c.category, c.count]),
+      [],
+      ["City Breakdown", "Count"],
+      ...cityRows
+    ];
+    return toCsv(
+      ["Booking Reference", "City", "Address", "Amount (LKR)", "Status", "Created At"],
+      rows
     );
   }
 
   if (reportType === "financials") {
-    const data = await getFinancialReports(filters, deps);
+    const data = await getFinancialReports(liveFilters, deps);
+    const totalPayments = data.payments.reduce((s, p) => s + Number(p.totalAmount || 0), 0);
+    const successfulPayments = data.payments
+      .filter((p) => p.status === "Successful")
+      .reduce((s, p) => s + Number(p.totalAmount || 0), 0);
+    const totalCommissions = data.commissions.reduce((s, c) => s + Number(c.commissionAmount || 0), 0);
+    const totalPayouts = data.payouts.reduce((s, po) => s + Number(po.totalAmount || 0), 0);
     const rows = [
       ...data.payments.map((p) => ["Payment", p.status, p.count, p.totalAmount]),
       ...data.commissions.map((c) => ["Commission", c.status, c.count, c.commissionAmount]),
-      ...data.payouts.map((po) => ["Payout", po.status, po.count, po.totalAmount])
+      ...data.earnings.map((e) => ["Earnings", e.status, e.count, e.netAmount]),
+      ...data.payouts.map((po) => ["Payout", po.status, po.count, po.totalAmount]),
+      [],
+      ["Summary"],
+      ["Total Payments (LKR)", totalPayments, "Successful Payments (LKR)", successfulPayments],
+      ["Total Commissions (LKR)", totalCommissions, "Total Payouts (LKR)", totalPayouts]
     ];
     return toCsv(["Type", "Status", "Count", "Amount (LKR)"], rows);
   }
 
   if (reportType === "operations") {
-    const data = await getOperationalReports(filters, deps);
+    const data = await getOperationalReports(liveFilters, deps);
+    const totalUsers = (data.userStatuses || []).reduce((s, u) => s + Number(u.count || 0), 0);
+    const totalProviders = (data.providerVerifications || []).reduce((s, p) => s + Number(p.count || 0), 0);
+    const totalDisputes = (data.disputes || []).reduce((s, d) => s + Number(d.count || 0), 0);
     const rows = [
       ...data.userStatuses.map((u) => ["User Status", u.status, u.count]),
+      ...(data.userRoles || []).map((r) => ["User Type", r.role, r.count]),
       ...data.providerVerifications.map((p) => ["Provider Verification", p.status, p.count]),
-      ...data.disputes.map((d) => [`Dispute (${d.category})`, d.status, d.count])
+      ...data.disputes.map((d) => [`Dispute (${d.category})`, d.status, d.count]),
+      [],
+      ["Summary"],
+      ["Total Users", totalUsers, "Total Providers", totalProviders],
+      ["Total Reviews", data.reviews?.totalReviews ?? 0, "Average Rating", `${data.reviews?.averageRating ?? 0} / 5`],
+      ["Total Disputes", totalDisputes]
     ];
-    return toCsv(["Metric", "Status", "Count"], rows);
+    return toCsv(["Metric", "Status / Category", "Count"], rows);
   }
 
-  const overview = await getOverviewAnalytics(filters, deps);
+  const overview = await getOverviewAnalytics(liveFilters, deps);
   return toCsv(
     ["Metric", "Value"],
     [
