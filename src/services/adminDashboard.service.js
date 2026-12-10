@@ -3,7 +3,7 @@ const Provider = require("../models/Provider");
 const Service = require("../models/Service");
 const ServiceCategory = require("../models/ServiceCategory");
 const bookingService = require("./bookingService");
-const Payment = require("../models/Payment");
+const { countTransactionsNeedingAttention } = require("./adminPaymentMonitoring.service");
 const Payout = require("../models/Payout");
 const Dispute = require("../models/Dispute");
 const AuditLog = require("../models/AuditLog");
@@ -15,7 +15,6 @@ const {
   SERVICE_STATUSES,
   CATEGORY_STATUSES,
   BOOKING_STATUSES,
-  PAYMENT_STATUSES,
   PAYOUT_STATUSES,
   DISPUTE_STATUSES,
   AUDIT_EVENT_TYPES
@@ -187,7 +186,7 @@ function getDefaultDeps(deps = {}) {
     Service: deps.Service || Service,
     ServiceCategory: deps.ServiceCategory || ServiceCategory,
     listBookings: deps.listBookings || bookingService.listBookings,
-    Payment: deps.Payment || Payment,
+    countPaymentAttention: deps.countPaymentAttention || countTransactionsNeedingAttention,
     Payout: deps.Payout || Payout,
     Dispute: deps.Dispute || Dispute,
     AuditLog: deps.AuditLog || AuditLog
@@ -277,7 +276,7 @@ async function getDashboardSummary(deps, { period = "all", now = new Date(), act
     Service: ServiceModel,
     ServiceCategory: CategoryModel,
     listBookings,
-    Payment: PaymentModel,
+    countPaymentAttention,
     Payout: PayoutModel,
     Dispute: DisputeModel,
     AuditLog: AuditModel
@@ -315,11 +314,7 @@ async function getDashboardSummary(deps, { period = "all", now = new Date(), act
     ServiceModel.countDocuments({ status: { $ne: SERVICE_STATUSES.ACTIVE } }),
     CategoryModel.countDocuments({ status: CATEGORY_STATUSES.ACTIVE }),
     summarizeBookings(listBookings, actor, reportingPeriod),
-    PaymentModel.countDocuments({
-      payment_status: {
-        $in: [PAYMENT_STATUSES.FAILED, PAYMENT_STATUSES.PENDING]
-      }
-    }),
+    countPaymentAttention(),
     PayoutModel.countDocuments({
       payout_status: {
         $in: [

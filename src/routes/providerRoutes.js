@@ -20,6 +20,7 @@ function createProviderRouter({
   router.get("/me", authorizeRoles(USER_ROLES.PROVIDER), controller.getMyProfile);
   router.put("/me", authorizeRoles(USER_ROLES.PROVIDER), validateBody(updateProviderProfileSchema), controller.updateMyProfile);
   router.post("/me/photo", authorizeRoles(USER_ROLES.PROVIDER), uploadProfileImage, controller.uploadPhoto);
+  router.get("/categories", authorizeRoles(USER_ROLES.PROVIDER, USER_ROLES.ADMIN, USER_ROLES.CUSTOMER), controller.listCategories);
 
   // Verification documents (Service Provider only)
   router.get("/me/verification", authorizeRoles(USER_ROLES.PROVIDER), verificationController.getMine);

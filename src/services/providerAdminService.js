@@ -4,6 +4,7 @@ const mongoose = require("mongoose");
 const User = require("../models/User");
 const Provider = require("../models/Provider");
 const AuditLog = require("../models/AuditLog");
+const ServiceCategory = require("../models/ServiceCategory");
 const {
   PROVIDER_TYPES,
   PROVIDER_VERIFICATION_STATUSES: V,
@@ -65,6 +66,7 @@ function createProviderAdminService({
   UserModel = User,
   ProviderModel = Provider,
   AuditLogModel = AuditLog,
+  ServiceCategoryModel = ServiceCategory,
   runInTransaction = defaultRunInTransaction
 } = {}) {
   const withSession = (query, session) => (session ? query.session(session) : query);
@@ -82,10 +84,20 @@ function createProviderAdminService({
     return user;
   }
 
+  // id -> { id, name } for the given category ids (one query)
+  async function categoryNames(ids) {
+    const unique = [...new Set(ids.map(String))];
+    if (!unique.length) return new Map();
+    const rows = await ServiceCategoryModel.find({ _id: { $in: unique } }).select("name").lean();
+    return new Map(rows.map((c) => [String(c._id), { id: String(c._id), name: c.name }]));
+  }
+  const namesFor = (ids, map) => (ids || []).map((id) => map.get(String(id))).filter(Boolean);
+
   async function toDetailView(provider) {
     const user = await UserModel.findById(provider.user_id);
+    const catMap = await categoryNames(provider.service_category_ids || []);
     return {
-      ...toOwnView(provider, user),
+      ...toOwnView(provider, user, namesFor(provider.service_category_ids, catMap).map((c) => ({ _id: c.id, name: c.name }))),
       user_account_status: user?.account_status || null,
       documents: (provider.verification_documents || []).map((d) => ({
         id: String(d._id),
@@ -107,6 +119,14 @@ function createProviderAdminService({
     if (Object.values(PROVIDER_TYPES).includes(query.type)) filter.provider_type = query.type;
     if (Object.values(S).includes(query.status)) filter.account_status = query.status;
     Object.assign(filter, verificationFilter(query.verification) || {});
+
+    // ?category=<ServiceCategory _id>  (server-side, so total / total_pages follow the filter)
+    const category = typeof query.category === "string" ? query.category.trim() : "";
+    if (category) {
+      if (!mongoose.isValidObjectId(category))
+        throw validationError([{ field: "category", message: "Invalid category id." }]);
+      filter.service_category_ids = new mongoose.Types.ObjectId(category);
+    }
 
     const term = typeof query.search === "string" ? query.search.trim() : "";
     if (term) {
@@ -132,6 +152,7 @@ function createProviderAdminService({
       .select("first_name last_name email profile_image")
       .lean();
     const byId = new Map(users.map((u) => [String(u._id), u]));
+    const catMap = await categoryNames(providers.flatMap((p) => p.service_category_ids || []));
 
     const items = providers.map((p) => {
       const u = byId.get(String(p.user_id)) || {};
@@ -143,6 +164,7 @@ function createProviderAdminService({
         profile_image: u.profile_image || null,
         city: (p.coverage_area?.cities || [])[0] || null,
         provider_type: p.provider_type,
+        service_categories: namesFor(p.service_category_ids, catMap),
         rating_average: p.rating_average,
         verification_status: verificationLabel(p),
         account_status: p.account_status
@@ -243,7 +265,7 @@ function createProviderAdminService({
     return { ...(await toDetailView(provider)), activation };
   }
 
-  async function changeStatus(admin, providerId, { status, reason }) {
+  async function changeStatus(admin, providerId, { status, reason, notes }) {
     let provider;
 
     await runInTransaction(async (session) => {
@@ -284,7 +306,8 @@ function createProviderAdminService({
             result: "Status changed",
             previous: before,
             new: { ...before, account_status: status, user_account_status: userStatus },
-            reason: reason ? reason.trim() : undefined
+            reason: reason ? reason.trim() : undefined,
+            notes: notes ? notes.trim() : undefined
           }
         },
         session
