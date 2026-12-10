@@ -1,7 +1,7 @@
 const AppError = require("../utils/AppError");
 const { ok, created } = require("../utils/response");
 const bookingService = require("../services/bookingService");
-const { adapters } = require("../integrations/bookingOwnerAdapters.mock");
+const { adapters } = require("../integrations/bookingOwnerAdapters");
 const v = require("../validations/bookingValidation");
 
 // zod result -> AppError (400)

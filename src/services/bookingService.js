@@ -360,8 +360,10 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
   };
 }
 
-const { store } = require("./bookingStore.mock");
-const { adapters } = require("../integrations/bookingOwnerAdapters.mock");
-const defaultService = createBookingService({ store, adapters });
+// The app uses the real MongoDB store and the real adapters.
+// The tests build their own service with the mock store and mock adapters.
+const { createMongoStore } = require("./bookingStore.mongo");
+const { adapters } = require("../integrations/bookingOwnerAdapters");
+const defaultService = createBookingService({ store: createMongoStore(), adapters });
 
 module.exports = { createBookingService, ...defaultService };
