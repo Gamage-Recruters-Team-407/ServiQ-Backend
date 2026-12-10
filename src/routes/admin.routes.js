@@ -7,6 +7,7 @@ const adminAuditLogController = require("../controllers/adminAuditLog.controller
 const adminPaymentMonitoring = require("../controllers/adminPaymentMonitoring.controller");
 const adminProviderFinance = require("../controllers/adminProviderFinance.controller");
 const adminServiceOversightController = require("../controllers/adminServiceOversight.controller");
+const analyticsController = require("../controllers/analytics.controller");
 const { authenticate, authorizeRoles } = require("../middlewares/authMiddleware");
 const { USER_ROLES } = require("../constants/enums");
 const {
@@ -25,6 +26,10 @@ const {
   updateCategoryStatusSchema,
   validateRequest
 } = require("../validators/admin.validator");
+const {
+  analyticsQuerySchema,
+  analyticsExportSchema
+} = require("../validators/analytics.validator");
 
 const router = express.Router();
 
@@ -132,6 +137,36 @@ router.patch(
   validateRequest(categoryIdParamSchema, "params"),
   validateRequest(updateCategoryStatusSchema, "body"),
   adminServiceOversightController.updateCategoryStatus
+);
+
+router.get(
+  "/analytics/overview",
+  validateRequest(analyticsQuerySchema, "query"),
+  analyticsController.getOverview
+);
+
+router.get(
+  "/analytics/bookings",
+  validateRequest(analyticsQuerySchema, "query"),
+  analyticsController.getBookingReport
+);
+
+router.get(
+  "/analytics/financials",
+  validateRequest(analyticsQuerySchema, "query"),
+  analyticsController.getFinancialReport
+);
+
+router.get(
+  "/analytics/operations",
+  validateRequest(analyticsQuerySchema, "query"),
+  analyticsController.getOperationalReport
+);
+
+router.get(
+  "/analytics/export",
+  validateRequest(analyticsExportSchema, "query"),
+  analyticsController.exportCsv
 );
 
 module.exports = router;
