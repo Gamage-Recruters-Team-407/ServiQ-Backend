@@ -62,7 +62,9 @@ const providerSchema = new mongoose.Schema(
         document_url: { type: String, trim: true },
         uploaded_at: { type: Date, default: Date.now },
         verified_at: { type: Date, default: null },
-        verified_by: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null }
+        verified_by: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+        // Admin result for this one document. "Invalid" documents must be uploaded again after a rejection.
+        review_status: { type: String, enum: ["Pending", "Valid", "Invalid"], default: "Pending" }
       }
     ],
     // NEW: set when admin rejects verification

@@ -25,7 +25,7 @@ function createProviderRouter({
   // Verification documents (Service Provider only)
   router.get("/me/verification", authorizeRoles(USER_ROLES.PROVIDER), verificationController.getMine);
   router.post("/me/verification", authorizeRoles(USER_ROLES.PROVIDER), uploadVerificationDocs, verificationController.submit);
-
+  router.get("/me/verification/documents/:docId", authorizeRoles(USER_ROLES.PROVIDER), verificationController.myDocument);
   // Dev6: compare must be registered BEFORE "/:id" or "compare" is treated as an id
   router.get(
     "/compare",
