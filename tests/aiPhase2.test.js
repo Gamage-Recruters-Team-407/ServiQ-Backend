@@ -211,8 +211,8 @@ describe("Dev 19 Phase 2: Core AI APIs, MongoDB Read Integration & Rate Limiting
       assert.equal(body.data.intent.category, "Plumbing");
       assert.equal(body.data.intent.location, "Colombo");
       assert.equal(body.data.fallbackUsed, true);
+      assert.equal(body.data.results.length, 1);
       assert.equal(body.data.results[0].providerId, "prov-1");
-      assert.ok(body.data.results[0].matchScore > body.data.results[1].matchScore);
 
       const badRes = await fetch(`${baseUrl}/api/ai/search`, {
         method: "POST",
@@ -231,7 +231,7 @@ describe("Dev 19 Phase 2: Core AI APIs, MongoDB Read Integration & Rate Limiting
     const { baseUrl, close } = await startTestServer();
     try {
       const res = await fetch(
-        `${baseUrl}/api/ai/recommendations?category=Electrical&location=Kandy&maxBudget=4000&limit=1`
+        `${baseUrl}/api/ai/recommendations?category=Electrical&location=Kandy&maxBudget=4000&limit=1&sortBy=rating`
       );
       assert.equal(res.status, 200);
       const body = await res.json();

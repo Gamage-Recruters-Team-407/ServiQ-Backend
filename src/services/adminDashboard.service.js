@@ -288,6 +288,8 @@ async function getDashboardSummary(deps, { period = "all", now = new Date(), act
     activeProviders,
     suspendedUsers,
     pendingProviderVerifications,
+    providersNotSubmitted,
+    providersUnderReviewWithoutDocuments,
     activeServices,
     inactiveServices,
     activeCategories,
@@ -309,6 +311,14 @@ async function getDashboardSummary(deps, { period = "all", now = new Date(), act
           PROVIDER_VERIFICATION_STATUSES.UNDER_REVIEW
         ]
       }
+    }),
+    ProviderModel.countDocuments({
+      verification_status: PROVIDER_VERIFICATION_STATUSES.PENDING,
+      "verification_documents.0": { $exists: false }
+    }),
+    ProviderModel.countDocuments({
+      verification_status: PROVIDER_VERIFICATION_STATUSES.UNDER_REVIEW,
+      "verification_documents.0": { $exists: false }
     }),
     ServiceModel.countDocuments({ status: SERVICE_STATUSES.ACTIVE }),
     ServiceModel.countDocuments({ status: { $ne: SERVICE_STATUSES.ACTIVE } }),
@@ -362,6 +372,10 @@ async function getDashboardSummary(deps, { period = "all", now = new Date(), act
       activeCategories
     },
     period: reportingPeriod,
+    providerVerification: {
+      notSubmitted: providersNotSubmitted,
+      underReviewWithoutDocuments: providersUnderReviewWithoutDocuments
+    },
     ...bookingSummary,
     actionRequired: {
       pendingProviderVerifications,
