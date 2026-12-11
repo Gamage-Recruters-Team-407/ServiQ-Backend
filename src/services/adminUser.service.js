@@ -1,5 +1,6 @@
 const User = require("../models/User");
 const Customer = require("../models/Customer");
+const Booking = require("../models/Booking");
 const Provider = require("../models/Provider");
 const ServiceCategory = require("../models/ServiceCategory");
 const AuditLog = require("../models/AuditLog");
@@ -24,6 +25,7 @@ function getDefaultDeps(deps = {}) {
   return {
     User: deps.User || User,
     Customer: deps.Customer || Customer,
+    Booking: deps.Booking || Booking,
     Provider: deps.Provider || Provider,
     AuditLog: deps.AuditLog || AuditLog,
     auditLogger: deps.auditLogger || recordAuditLog
@@ -34,7 +36,7 @@ function getDefaultDeps(deps = {}) {
  * Lists users with search, role/status filtering, sorting, and pagination.
  */
 async function listUsers(query, deps) {
-  const { User: UserModel } = getDefaultDeps(deps);
+  const { User: UserModel, Customer: CustomerModel, Booking: BookingModel } = getDefaultDeps(deps);
   const {
     search,
     role,
@@ -67,8 +69,24 @@ async function listUsers(query, deps) {
     UserModel.countDocuments(filter)
   ]);
 
+  let results = users;
+  if (role === USER_ROLES.CUSTOMER && users.length) {
+    const profiles = await CustomerModel.find({ user_id: { $in: users.map((user) => user._id) } })
+      .select("user_id").lean();
+    const profilesByUser = new Map(profiles.map((profile) => [String(profile.user_id), String(profile._id)]));
+    const counts = profiles.length ? await BookingModel.aggregate([
+      { $match: { customer_id: { $in: profiles.map((profile) => profile._id) } } },
+      { $group: { _id: "$customer_id", count: { $sum: 1 } } }
+    ]) : [];
+    const countsByCustomer = new Map(counts.map(({ _id, count }) => [String(_id), count]));
+    results = users.map((user) => {
+      const customerId = profilesByUser.get(String(user._id));
+      return { ...user.toJSON(), bookings_count: customerId ? countsByCustomer.get(customerId) ?? 0 : null };
+    });
+  }
+
   return {
-    users,
+    users: results,
     pagination: {
       page,
       limit,
@@ -82,7 +100,7 @@ async function listUsers(query, deps) {
  * Retrieves a user account along with their linked Customer or Provider profile.
  */
 async function getUserDetails(userId, deps) {
-  const { User: UserModel, Customer: CustomerModel, Provider: ProviderModel } =
+  const { User: UserModel, Customer: CustomerModel, Provider: ProviderModel, Booking: BookingModel } =
     getDefaultDeps(deps);
 
   const user = await UserModel.findById(userId).select("-password");
@@ -93,6 +111,8 @@ async function getUserDetails(userId, deps) {
   let profile = null;
   if (user.user_role === USER_ROLES.CUSTOMER) {
     profile = await CustomerModel.findOne({ user_id: user._id });
+    const bookings_count = profile ? await BookingModel.countDocuments({ customer_id: profile._id }) : null;
+    return { user, profile, bookings_count };
   } else if (user.user_role === USER_ROLES.PROVIDER) {
     profile = await ProviderModel.findOne({ user_id: user._id });
   }
