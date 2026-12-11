@@ -1,4 +1,5 @@
 const fs = require("fs/promises");
+const path = require("path");
 const Provider = require("../models/Provider");
 const { PROVIDER_TYPES, PROVIDER_VERIFICATION_STATUSES } = require("../constants/enums");
 const { AppError } = require("../utils/authUtils");
@@ -18,6 +19,21 @@ const slotsFor = (type) => DOC_SLOTS.filter((s) => !s.businessOnly || type === P
 const labelFor = (key) => DOC_SLOTS.find((s) => s.key === key)?.label || key;
 const removeFiles = (paths) => Promise.all(paths.filter(Boolean).map((p) => fs.unlink(p).catch(() => {})));
 
+// After a rejection where the admin marked only some documents invalid, the provider re-uploads just those.
+const isPartialResubmit = (provider) =>
+  provider.verification_status === PROVIDER_VERIFICATION_STATUSES.REJECTED &&
+  (provider.verification_documents || []).some((d) => d.review_status === "Valid");
+
+// What each slot needs on the next submit: "accepted" (keep), "redo" (rejected, upload again) or "missing"
+function slotState(provider, slot) {
+  if (!isPartialResubmit(provider)) return "missing";
+  const doc = (provider.verification_documents || []).find((d) => d.document_type === slot.key);
+  if (!doc) return "missing";
+  return doc.review_status === "Valid" ? "accepted" : "redo";
+}
+// A slot must be uploaded if it was rejected, or if it is required and nothing accepted is there
+const mustUpload = (slot, state) => state === "redo" || (slot.required && state === "missing");
+
 function createProviderVerificationService({ ProviderModel = Provider } = {}) {
   async function loadProvider(userId) {
     const provider = await ProviderModel.findOne({ user_id: userId });
@@ -33,12 +49,17 @@ function createProviderVerificationService({ ProviderModel = Provider } = {}) {
       rejection_reason: provider.verification_rejection_reason || null,
       profile_completed: profileDone,
       can_submit: profileDone && (label === "Not Submitted" || label === PROVIDER_VERIFICATION_STATUSES.REJECTED),
-      slots: slotsFor(provider.provider_type),
+      partial_resubmit: isPartialResubmit(provider),
+      slots: slotsFor(provider.provider_type).map((s) => {
+        const state = slotState(provider, s);
+        return { ...s, state, must_upload: mustUpload(s, state) };
+      }),
       documents: (provider.verification_documents || []).map((d) => ({
         id: String(d._id),
         document_type: d.document_type,
         label: labelFor(d.document_type),
-        uploaded_at: d.uploaded_at
+        uploaded_at: d.uploaded_at,
+        review_status: d.review_status || "Pending"
       }))
     };
   }
@@ -68,23 +89,33 @@ function createProviderVerificationService({ ProviderModel = Provider } = {}) {
       )
         throw new AppError("Your documents are already being reviewed.", 409, "ALREADY_SUBMITTED");
 
-      const slots = slotsFor(provider.provider_type);
-      const allowedKeys = new Set(slots.map((s) => s.key));
+      const slots = slotsFor(provider.provider_type).map((s) => ({ ...s, state: slotState(provider, s) }));
+      // Accepted documents are kept; only the other slots can take a new file
+      const allowedKeys = new Set(slots.filter((s) => s.state !== "accepted").map((s) => s.key));
       const errors = slots
-        .filter((s) => s.required && !uploaded.some((u) => u.key === s.key))
-        .map((s) => ({ field: s.key, message: `${s.label} is required.` }));
+        .filter((s) => mustUpload(s, s.state) && !uploaded.some((u) => u.key === s.key))
+        .map((s) => ({ field: s.key, message: s.state === "redo" ? `${s.label} was rejected. Upload it again.` : `${s.label} is required.` }));
       if (errors.length) throw validationError(errors);
 
       const accepted = uploaded.filter((u) => allowedKeys.has(u.key));
       const rejectedFiles = uploaded.filter((u) => !allowedKeys.has(u.key)).map((u) => u.file.path);
-      const oldPaths = (provider.verification_documents || []).map((d) => resolveVerificationPath(d.document_url));
+      const newKeys = new Set(accepted.map((u) => u.key));
+      const existing = provider.verification_documents || [];
+      // Keep accepted documents (partial re-submit only). Everything else is replaced and its file removed.
+      const kept = existing.filter((d) => d.review_status === "Valid" && isPartialResubmit(provider) && !newKeys.has(d.document_type));
+      const keptIds = new Set(kept.map((d) => String(d._id)));
+      const oldPaths = existing.filter((d) => !keptIds.has(String(d._id))).map((d) => resolveVerificationPath(d.document_url));
       const from = verificationLabel(provider);
 
-      provider.verification_documents = accepted.map(({ key, file }) => ({
-        document_type: key,
-        document_url: `${userId}/${file.filename}`, // relative to the private verification folder
-        uploaded_at: new Date()
-      }));
+      provider.verification_documents = [
+        ...kept.map((d) => (typeof d.toObject === "function" ? d.toObject() : d)),
+        ...accepted.map(({ key, file }) => ({
+          document_type: key,
+          document_url: `${userId}/${file.filename}`, // relative to the private verification folder
+          uploaded_at: new Date(),
+          review_status: "Pending"
+        }))
+      ];
       provider.verification_status = PROVIDER_VERIFICATION_STATUSES.PENDING;
       provider.verification_rejection_reason = undefined;
       provider.verification_reviewed_by = null;
@@ -100,7 +131,21 @@ function createProviderVerificationService({ ProviderModel = Provider } = {}) {
     }
   }
 
-  return { getMyVerification, submitVerification };
+  // The provider can open only their OWN documents (looked up by the logged-in user id).
+  async function getMyDocumentFile(userId, docId) {
+    const provider = await loadProvider(userId);
+    const doc = (provider.verification_documents || []).find((d) => String(d._id) === String(docId));
+    const abs = doc && resolveVerificationPath(doc.document_url);
+    if (!abs) throw new AppError("Document not found", 404, "DOCUMENT_NOT_FOUND");
+    try {
+      await fs.access(abs);
+    } catch {
+      throw new AppError("Document file not found", 404, "DOCUMENT_FILE_MISSING");
+    }
+    return { absPath: abs, filename: `${doc.document_type}${path.extname(abs)}` };
+  }
+
+  return { getMyVerification, submitVerification, getMyDocumentFile };
 }
 
 const providerVerificationService = createProviderVerificationService();

@@ -38,14 +38,69 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
     throw fail(404, "BOOKING_NOT_FOUND", "Booking not found");
   }
 
+    // Whitelist: only these booking fields are sent to the frontend and to other modules.
+  // Internal fields (cancelled_by, __v, created_at, map coordinates) are never sent.
+  const VIEW_FIELDS = [
+    "booking_reference",
+    "booking_status",
+    "customer_id",
+    "provider_id",
+    "service_id",
+    "service_requirements",
+    "total_amount",
+    "currency",
+    "requested_at",
+    "updated_at", // the reviews pages show it as the date of a completed booking
+    "rejection_reason",
+    "cancellation_reason",
+  ];
+
   function toView(booking, actor) {
-    return {
-      ...booking,
-      id: booking._id,
-      allowed_actions: actor ? getAllowedNextStatuses(booking.booking_status, actor.type) : [],
-      can_modify: actor?.type === "customer" && MODIFIABLE_STATUSES.includes(booking.booking_status),
-    };
+    const view = { id: booking._id, _id: booking._id };
+    for (const key of VIEW_FIELDS) view[key] = booking[key] ?? null;
+    const location = booking.service_location || {};
+    view.service_location = {};
+    for (const key of LOCATION_KEYS) if (location[key] != null) view.service_location[key] = location[key];
+    view.allowed_actions = actor ? getAllowedNextStatuses(booking.booking_status, actor.type) : [];
+    view.can_modify = actor?.type === "customer" && MODIFIABLE_STATUSES.includes(booking.booking_status);
+    return view;
   }
+
+  // Status history without the user id of the person who made the change.
+  const toHistoryView = (h) => ({
+    from_status: h.from_status ?? null,
+    to_status: h.to_status,
+    changed_by_role: h.changed_by_role,
+    reason: h.reason ?? null,
+    changed_at: h.changed_at,
+  });
+
+  // Every booking response is built here: whitelist + names (Task 4) + schedule.
+  // Names and schedules for many bookings are loaded in ONE batch each (never one query per booking).
+  // If the name lookup fails, the names are null and the request still works.
+  async function present(bookings, actor) {
+    const ids = (key) => bookings.map((b) => b[key]);
+    let names = { services: {}, providers: {}, customers: {} };
+    try {
+      names = await adapters.getNames({
+        serviceIds: ids("service_id"),
+        providerIds: ids("provider_id"),
+        customerIds: ids("customer_id"),
+      });
+    } catch (err) {
+      console.error("[booking] name lookup failed:", err.message);
+    }
+    const schedules = await adapters.getSchedules(bookings.map((b) => b._id));
+    return bookings.map((b) => ({
+      ...toView(b, actor),
+      service: { id: b.service_id, name: names.services?.[b.service_id] ?? null },
+      provider: { id: b.provider_id, name: names.providers?.[b.provider_id] ?? null },
+      customer: { id: b.customer_id, name: names.customers?.[b.customer_id] ?? null },
+      schedule: schedules[b._id] ?? null,
+    }));
+  }
+
+  const presentOne = async (booking, actor) => (await present([booking], actor))[0];
 
   // The booking action must not fail even if the notification fails.
   async function notifySafe(payload) {
@@ -84,32 +139,42 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
       throw fail(400, "PROVIDER_SERVICE_MISMATCH", "This provider does not offer the selected service");
     }
     const provider = await adapters.getProvider(service.provider_id);
-    if (!provider || provider.account_status !== "Active") {
+    // The provider must be Active AND Verified by an admin to receive bookings.
+    if (!provider || provider.account_status !== "Active" || provider.verification_status !== "Verified") {
       throw fail(409, "PROVIDER_UNAVAILABLE", "This provider is not available right now");
     }
 
     const slot = await adapters.checkSlot({ provider_id: provider.id, start, end });
     if (!slot.available) throw fail(409, "SLOT_UNAVAILABLE", "This time is no longer available");
 
-    // The price is calculated on the server using the service price. Client-provided amounts are not trusted.
-    const booking = await store.create({
-      customer_id: actor.customerId,
-      provider_id: provider.id,
-      service_id: service.id,
-      service_location: input.service_location || {},
-      service_requirements: input.service_requirements || null,
-      total_amount: service.price.amount,
-      currency: service.price.currency || "LKR",
-    });
-    await adapters.createSchedule({ booking_id: booking._id, provider_id: provider.id, start, end });
-    await store.addHistory({
-      booking_id: booking._id,
-      from_status: null,
-      to_status: S.REQUESTED,
-      changed_by: actor.userId || null,
-      changed_by_role: actor.type,
-      reason: null,
-      note: null,
+        // The booking, its time slot and the first history record are saved together in ONE transaction:
+    // all of them, or none (no booking without a time or a history record).
+    // Notifications are sent after the transaction (below), never inside it.
+    const booking = await store.runInTransaction(async (tx) => {
+      // The price is calculated on the server using the service price. Client-provided amounts are not trusted.
+      const created = await tx.create({
+        customer_id: actor.customerId,
+        provider_id: provider.id,
+        service_id: service.id,
+        service_location: input.service_location || {},
+        service_requirements: input.service_requirements || null,
+        total_amount: service.price.amount,
+        currency: service.price.currency || "LKR",
+      });
+      await adapters.createSchedule(
+        { booking_id: created._id, provider_id: provider.id, start, end },
+        { session: tx.session }
+      );
+      await tx.addHistory({
+        booking_id: created._id,
+        from_status: null,
+        to_status: S.REQUESTED,
+        changed_by: actor.userId || null,
+        changed_by_role: actor.type,
+        reason: null,
+        note: null,
+      });
+      return created;
     });
     await notifySafe({
       recipientId: provider.user_id,
@@ -125,15 +190,15 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
       title: "Booking request sent",
       message: `Your booking request for ${service.name} was sent to the provider.`,
     });
-    return { ...toView(booking, actor), schedule: { start, end } };
+    return presentOne(booking, actor);
   }
 
   // ---------- Read ----------
   async function getBooking(actor, id) {
     const booking = await loadBooking(id);
     assertParticipant(actor, booking);
-    const [history, schedule] = await Promise.all([store.getHistory(booking._id), adapters.getSchedule(booking._id)]);
-    return { ...toView(booking, actor), schedule, status_history: history };
+    const [view, history] = await Promise.all([presentOne(booking, actor), store.getHistory(booking._id)]);
+    return { ...view, status_history: history.map(toHistoryView) };
   }
 
   async function listBookings(actor, query = {}) {
@@ -166,8 +231,7 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
     filter.statuses = statuses;
 
     const { items, total } = await store.list({ filter, page, limit });
-    const views = [];
-    for (const b of items) views.push({ ...toView(b, actor), schedule: await adapters.getSchedule(b._id) });
+    const views = await present(items, actor);
     return { items: views, pagination: { page, limit, total, total_pages: Math.max(Math.ceil(total / limit), 1) } };
   }
 
@@ -195,22 +259,29 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
       patch.cancelled_by = actor.userId || null;
     }
 
-    // Prevent simultaneous conflicting updates: the status changes only if it is still `from`.
-    const updated = await store.transition(booking._id, [from], patch);
+    // The status change, its history record and freeing the time slot are saved together
+    // in ONE transaction: all of them, or none.
+    const updated = await store.runInTransaction(async (tx) => {
+      // Prevent simultaneous conflicting updates: the status changes only if it is still `from`.
+      const changed = await tx.transition(booking._id, [from], patch);
+      if (!changed) return null; // someone else changed this booking first
+      await tx.addHistory({
+        booking_id: booking._id,
+        from_status: from,
+        to_status: toStatus,
+        changed_by: actor.userId || null,
+        changed_by_role: actor.type,
+        reason: reason || null,
+        note: meta.note || null,
+      });
+      if (toStatus === S.REJECTED || toStatus === S.CANCELLED) {
+        await adapters.releaseSchedule(booking._id, { session: tx.session });
+      }
+      return changed;
+    });
     if (!updated) {
       throw fail(409, "BOOKING_STATUS_CHANGED", "This booking was just updated by someone else. Please refresh.");
     }
-    await store.addHistory({
-      booking_id: booking._id,
-      from_status: from,
-      to_status: toStatus,
-      changed_by: actor.userId || null,
-      changed_by_role: actor.type,
-      reason: reason || null,
-      note: meta.note || null,
-    });
-
-    if (toStatus === S.REJECTED || toStatus === S.CANCELLED) await adapters.releaseSchedule(booking._id);
 
     if (toStatus === S.ACCEPTED || toStatus === S.REJECTED) {
       await notifySafe({
@@ -229,7 +300,7 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
         message: `The customer cancelled a booking: ${reason}`,
       });
     }
-    return toView(updated, actor);
+    return presentOne(updated, actor);
   }
 
   const acceptBooking = (actor, id) => transitionStatus(actor, id, S.ACCEPTED);
@@ -265,7 +336,7 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
       title: "Booking updated",
       message: "The customer updated the booking details.",
     });
-    return toView(updated, actor);
+    return presentOne(updated, actor);
   }
 
   // For other modules (Messaging, Reviews, etc.)
@@ -289,8 +360,10 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
   };
 }
 
-const { store } = require("./bookingStore.mock");
-const { adapters } = require("../integrations/bookingOwnerAdapters.mock");
-const defaultService = createBookingService({ store, adapters });
+// The app uses the real MongoDB store and the real adapters.
+// The tests build their own service with the mock store and mock adapters.
+const { createMongoStore } = require("./bookingStore.mongo");
+const { adapters } = require("../integrations/bookingOwnerAdapters");
+const defaultService = createBookingService({ store: createMongoStore(), adapters });
 
 module.exports = { createBookingService, ...defaultService };
