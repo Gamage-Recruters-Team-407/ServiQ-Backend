@@ -243,8 +243,13 @@ async function summarizeBookings(listBookings, actor, period) {
         trend.set(bucket, (trend.get(bucket) ?? 0) + 1);
       }
       if (recentBookings.length < 5) {
-        const { id, booking_reference, booking_status, customer_id, service_id, total_amount, currency } = booking;
-        recentBookings.push({ id, booking_reference, booking_status, customer_id, service_id, total_amount, currency });
+        const { id, booking_reference, booking_status, customer_id, service_id, requested_at, total_amount, currency } = booking;
+        recentBookings.push({
+          id, booking_reference, booking_status, customer_id, service_id, requested_at, total_amount, currency,
+          customer_name: booking.customer?.name ?? booking.customer_name ?? null,
+          service_name: booking.service?.name ?? booking.service_name ?? null,
+          provider_name: booking.provider?.name ?? booking.provider_name ?? null
+        });
       }
     }
   }
