@@ -34,6 +34,14 @@ describe("Admin Dashboard Summary Service", () => {
             assert.deepEqual(filter, { account_status: "Active" });
             return 21;
           }
+          if (filter["verification_documents.0"].$exists === false) {
+            assert.ok(["Pending", "Under Review"].includes(filter.verification_status));
+            return filter.verification_status === "Pending" ? 7 : 1;
+          }
+          assert.deepEqual(filter, {
+            "verification_documents.0": { $exists: true },
+            verification_status: { $in: ["Pending", "Under Review"] }
+          });
           return 6;
         }
       },
@@ -97,6 +105,7 @@ describe("Admin Dashboard Summary Service", () => {
       pendingPayouts: 3,
       openDisputes: 2
     });
+    assert.deepEqual(summary.providerVerification, { notSubmitted: 7, underReviewWithoutDocuments: 1 });
     assert.equal(summary.recentAuditLogs.length, 1);
     assert.equal(summary.recentAuditLogs[0].description, "Updated user account status");
   });
