@@ -1,6 +1,7 @@
 const express = require("express");
 const { providerController } = require("../controllers/providerController");
 const { providerVerificationController } = require("../controllers/providerVerificationController");
+const { providerDashboardController } = require("../controllers/providerDashboard.controller");
 const { authenticate, authorizeRoles, validateBody } = require("../middlewares/authMiddleware");
 const { uploadProfileImage } = require("../middlewares/uploadProfileImage");
 const { uploadVerificationDocs } = require("../middlewares/uploadVerificationDocs");
@@ -10,6 +11,7 @@ const { USER_ROLES } = require("../constants/enums");
 function createProviderRouter({
   controller = providerController,
   verificationController = providerVerificationController,
+  dashboardController = providerDashboardController,
   authMiddleware = authenticate
 } = {}) {
   const router = express.Router();
@@ -18,6 +20,7 @@ function createProviderRouter({
 
   // Own profile (Service Provider only). Keep "/me" routes BEFORE "/:id".
   router.get("/me", authorizeRoles(USER_ROLES.PROVIDER), controller.getMyProfile);
+  router.get("/me/dashboard", authorizeRoles(USER_ROLES.PROVIDER), dashboardController.getDashboardSummary);
   router.put("/me", authorizeRoles(USER_ROLES.PROVIDER), validateBody(updateProviderProfileSchema), controller.updateMyProfile);
   router.post("/me/photo", authorizeRoles(USER_ROLES.PROVIDER), uploadProfileImage, controller.uploadPhoto);
   router.get("/categories", authorizeRoles(USER_ROLES.PROVIDER, USER_ROLES.ADMIN, USER_ROLES.CUSTOMER), controller.listCategories);
