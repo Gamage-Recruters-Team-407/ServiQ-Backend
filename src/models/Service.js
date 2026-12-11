@@ -68,6 +68,15 @@ const serviceSchema = new mongoose.Schema(
     availability_info: {
       type: String,
       trim: true
+    },
+    fees: {
+      inspection_fee: { type: Number, min: 0 },
+      inspection_fee_note: { type: String, trim: true },
+      additional_charges: { type: String, trim: true }
+    },
+    emergency_callouts: {
+      supported: { type: Boolean },
+      note: { type: String, trim: true }
     }
   },
   {
