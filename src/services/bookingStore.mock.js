@@ -86,8 +86,14 @@ function createMockStore() {
       return copy(doc);
     },
 
-    async getHistory(bookingId) {
+        async getHistory(bookingId) {
       return history.filter((h) => h.booking_id === bookingId).map(copy);
+    },
+
+    // Same name as in the Mongo store. In memory there is no real transaction,
+    // so work() simply runs with this same store.
+    async runInTransaction(work) {
+      return work(this);
     },
 
     reset() {

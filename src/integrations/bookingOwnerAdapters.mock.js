@@ -14,11 +14,13 @@ function createMockAdapters() {
     { id: MOCK_SERVICE_OF_PROVIDER2_ID, provider_id: MOCK_PROVIDER2_ID, name: "Pipe Leak Repair", status: "Active", price: { amount: 2500, currency: "LKR" }, duration_minutes: 90 },
   ];
   const providers = [
-    { id: MOCK_PROVIDER_ID, user_id: "mock-provider-user", account_status: "Active", verification_status: "Verified" },
-    { id: MOCK_PROVIDER2_ID, user_id: "mock-provider2-user", account_status: "Suspended", verification_status: "Verified" },
+    { id: MOCK_PROVIDER_ID, user_id: "mock-provider-user", account_status: "Active", verification_status: "Verified", name: "Sunil Perera" },
+    { id: MOCK_PROVIDER2_ID, user_id: "mock-provider2-user", account_status: "Suspended", verification_status: "Verified", name: "Quick Fix Plumbing" },
   ];
   const reservations = []; // { booking_id, provider_id, start, end }
   const notifications = []; // Used for testing
+  // Task 4 names. Only the first customer has a name, so the tests can check that a missing name gives null.
+  const customerNames = { [MOCK_CUSTOMER_ID]: "Nimal Fernando" };
 
   return {
     async getService(id) {
@@ -52,6 +54,32 @@ function createMockAdapters() {
     async releaseSchedule(booking_id) {
       const i = reservations.findIndex((r) => r.booking_id === booking_id);
       if (i !== -1) reservations.splice(i, 1);
+    },
+        // Task 4: same shape as the real adapters: { services: { id: name }, providers: {...}, customers: {...} }.
+    // An id without a name is left out (the service then shows null).
+    async getNames({ serviceIds = [], providerIds = [], customerIds = [] } = {}) {
+      const pick = (ids, lookup) => {
+        const out = {};
+        for (const id of ids) {
+          const name = lookup(String(id));
+          if (name) out[String(id)] = name;
+        }
+        return out;
+      };
+      return {
+        services: pick(serviceIds, (id) => services.find((s) => s.id === id)?.name),
+        providers: pick(providerIds, (id) => providers.find((p) => p.id === id)?.name),
+        customers: pick(customerIds, (id) => customerNames[id]),
+      };
+    },
+    // Same as getSchedule, for many bookings at once. Returns { bookingId: { start, end } }.
+    async getSchedules(bookingIds = []) {
+      const out = {};
+      for (const id of bookingIds) {
+        const r = reservations.find((x) => x.booking_id === id);
+        if (r) out[id] = { start: r.start, end: r.end };
+      }
+      return out;
     },
     // TODO: Connect this to the leader's notification service notify() function. It should never throw an error.
     async notify(payload) {
