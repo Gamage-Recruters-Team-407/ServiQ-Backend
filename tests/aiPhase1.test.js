@@ -248,11 +248,100 @@ describe("Dev 19 Phase 1: AI Search & Recommendation Foundation", () => {
 
       const ranked = rankProviderCandidates(candidates, intent, { limit: 5 });
 
-      assert.equal(ranked.length, 2);
+      assert.equal(ranked.length, 1);
       assert.equal(ranked[0].providerId, "p-best");
-      assert.ok(ranked[0].matchScore > ranked[1].matchScore);
       assert.ok(ranked[0].recommendationReasons.includes("Verified ServiQ provider"));
       assert.ok(ranked[0].recommendationReasons.includes("Serves Colombo"));
+    });
+
+    it("should exclude candidates that miss an explicitly requested category, city, or budget", () => {
+      const intent = heuristicParseIntent("tutor in Galle under 1000 LKR");
+      const candidates = [
+        {
+          providerId: "wrong-category",
+          categoryName: "Plumbing",
+          serviceName: "Plumbing",
+          priceAmount: 500,
+          cities: ["Galle"]
+        },
+        {
+          providerId: "over-budget",
+          categoryName: "Tutoring",
+          serviceName: "Math tutoring",
+          priceAmount: 1500,
+          cities: ["Galle"]
+        },
+        {
+          providerId: "wrong-city",
+          categoryName: "Tutoring",
+          serviceName: "Math tutoring",
+          priceAmount: 500,
+          cities: ["Colombo"]
+        }
+      ];
+
+      assert.equal(intent.category, "Tutoring");
+      assert.deepEqual(rankProviderCandidates(candidates, intent, { limit: 5 }), []);
+    });
+
+    it("should match AC Repair listings to the AC & Appliance Repair intent", () => {
+      const intent = heuristicParseIntent("AC repair in Colombo");
+      const candidates = [
+        {
+          providerId: "ac-provider",
+          categoryName: "AC Repair",
+          serviceName: "Home AC Repair & Maintenance",
+          priceAmount: 4500,
+          cities: ["Ratnapura"],
+          supportedLocations: ["Colombo"],
+          ratingAverage: 4.8,
+          ratingCount: 12,
+          verificationStatus: PROVIDER_VERIFICATION_STATUSES.VERIFIED,
+          accountStatus: PROVIDER_ACCOUNT_STATUSES.ACTIVE
+        },
+        {
+          providerId: "plumbing-provider",
+          categoryName: "Plumbing",
+          serviceName: "AC Pipe Repair",
+          priceAmount: 3000,
+          cities: ["Colombo"]
+        }
+      ];
+
+      const ranked = rankProviderCandidates(candidates, intent, { limit: 5 });
+
+      assert.equal(intent.category, "AC & Appliance Repair");
+      assert.deepEqual(ranked.map((candidate) => candidate.providerId), ["ac-provider"]);
+    });
+
+    it("should rank recommendations by rating before limiting when requested", () => {
+      const candidates = [
+        {
+          providerId: "higher-match",
+          priceAmount: 2500,
+          cities: ["Colombo"],
+          ratingAverage: 4.7,
+          ratingCount: 20,
+          verificationStatus: PROVIDER_VERIFICATION_STATUSES.VERIFIED
+        },
+        {
+          providerId: "higher-rating",
+          priceAmount: 2500,
+          cities: ["Colombo"],
+          ratingAverage: 4.9,
+          ratingCount: 2,
+          verificationStatus: PROVIDER_VERIFICATION_STATUSES.PENDING
+        }
+      ];
+
+      const ranked = rankProviderCandidates(
+        candidates,
+        { location: "Colombo" },
+        { limit: 1, sortBy: "rating" }
+      );
+
+      assert.equal(ranked.length, 1);
+      assert.equal(ranked[0].providerId, "higher-rating");
     });
 
     it("should return structured score breakdown from scoreProviderCandidate", () => {

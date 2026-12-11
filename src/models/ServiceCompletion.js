@@ -57,6 +57,53 @@ const serviceCompletionSchema = new mongoose.Schema(
         type: String,
         trim: true
       }
+    ],
+    milestones: [
+      {
+        status: {
+          type: String,
+          enum: Object.values(SERVICE_COMPLETION_STATUSES),
+          required: true
+        },
+        note: {
+          type: String,
+          trim: true,
+          maxlength: 500,
+          default: null
+        },
+        updated_by: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "User",
+          required: true
+        },
+        updated_at: {
+          type: Date,
+          default: Date.now
+        }
+      }
+    ],
+    safety_checklist: [
+      {
+        label: {
+          type: String,
+          required: true,
+          trim: true,
+          maxlength: 200
+        },
+        completed: {
+          type: Boolean,
+          default: false
+        },
+        checked_by: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "User",
+          default: null
+        },
+        checked_at: {
+          type: Date,
+          default: null
+        }
+      }
     ]
   },
   {

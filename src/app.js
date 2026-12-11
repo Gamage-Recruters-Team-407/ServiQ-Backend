@@ -12,11 +12,18 @@ const aiRoutes = require("./routes/aiRoutes");
 const providerScheduleRoutes = require("./routes/providerScheduleRoutes");
 const providerAdminRoutes = require("./routes/providerAdminRoutes");
 const adminRoutes = require("./routes/admin.routes");
+const serviceProgressRoutes = require("./routes/serviceProgressRoutes");
 const transactionRoutes = require("./routes/transactionRoutes");
 const providerRoutes = require("./routes/providerRoutes");
 const publicProviderRoutes = require("./routes/publicProviderRoutes");
 // dev 7
 const bookingRoutes = require("./routes/bookingRoutes");
+// dev 15
+const {
+  earningsRouter,
+  providerEarningsRouter,
+  adminEarningsRouter
+} = require("./routes/earnings.routes");
 const { notFoundHandler, errorHandler } = require("./middlewares/errorMiddleware");
 const reviewRoutes = require("./routes/reviewModule");
 
@@ -52,18 +59,22 @@ app.use("/api/ai", aiRoutes);
 app.use("/api/schedules", providerScheduleRoutes);
 app.use("/api/admin/providers", providerAdminRoutes);
 app.use("/api/admin", adminRoutes);
+app.use("/api/service-progress", serviceProgressRoutes);
 app.use("/api/admin", aiRoutes.adminAIRouter);
 
 app.use("/api/transactions", transactionRoutes);
 app.use("/api/providers", providerRoutes);
 app.use("/api/reviews", reviewRoutes);
 app.use("/api/publicproviders", publicProviderRoutes);
-//dev 7
+// dev 7
 app.use("/api", bookingRoutes);
+// dev 15
+app.use("/api/earnings", earningsRouter);
+app.use("/api/providers", providerEarningsRouter);
+app.use("/api/admin/earnings", adminEarningsRouter);
 
 // Other module routes (notifications, commissions, commission rules)
 app.use("/api", routes);
-
 app.use(notFoundHandler);
 app.use(errorHandler);
 
