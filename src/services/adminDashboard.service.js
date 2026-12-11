@@ -2,19 +2,19 @@ const User = require("../models/User");
 const Provider = require("../models/Provider");
 const Service = require("../models/Service");
 const ServiceCategory = require("../models/ServiceCategory");
-const Booking = require("../models/Booking");
-const Payment = require("../models/Payment");
+const bookingService = require("./bookingService");
+const { countTransactionsNeedingAttention } = require("./adminPaymentMonitoring.service");
 const Payout = require("../models/Payout");
 const Dispute = require("../models/Dispute");
 const AuditLog = require("../models/AuditLog");
 const {
   USER_ROLES,
   USER_STATUSES,
+  PROVIDER_ACCOUNT_STATUSES,
   PROVIDER_VERIFICATION_STATUSES,
   SERVICE_STATUSES,
   CATEGORY_STATUSES,
   BOOKING_STATUSES,
-  PAYMENT_STATUSES,
   PAYOUT_STATUSES,
   DISPUTE_STATUSES,
   AUDIT_EVENT_TYPES
@@ -69,7 +69,13 @@ function formatAuditDescription(log) {
 
   if (isHttpRequestLog(action)) {
     const [method, rawPath = ""] = action.split(/\s+/, 2);
-    const verbMap = { POST: "Created", PATCH: "Updated", PUT: "Updated", DELETE: "Deleted" };
+    const verbMap = {
+      GET: "Viewed",
+      POST: "Created",
+      PATCH: "Updated",
+      PUT: "Updated",
+      DELETE: "Deleted"
+    };
     const verb = verbMap[method.toUpperCase()] || "Performed";
     const cleanPath = rawPath
       .replace(/^\/api\/admin\//i, "")
@@ -179,11 +185,80 @@ function getDefaultDeps(deps = {}) {
     Provider: deps.Provider || Provider,
     Service: deps.Service || Service,
     ServiceCategory: deps.ServiceCategory || ServiceCategory,
-    Booking: deps.Booking || Booking,
-    Payment: deps.Payment || Payment,
+    listBookings: deps.listBookings || bookingService.listBookings,
+    countPaymentAttention: deps.countPaymentAttention || countTransactionsNeedingAttention,
     Payout: deps.Payout || Payout,
     Dispute: deps.Dispute || Dispute,
     AuditLog: deps.AuditLog || AuditLog
+  };
+}
+
+const REPORT_TIME_ZONE = "Asia/Colombo";
+const REPORT_DAY = new Intl.DateTimeFormat("en-CA", {
+  timeZone: REPORT_TIME_ZONE,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit"
+});
+
+function getReportingPeriod(period, now) {
+  const days = period === "all" ? 0 : Number.parseInt(period, 10);
+  let from = null;
+  if (days) {
+    const today = REPORT_DAY.format(now);
+    from = new Date(`${today}T00:00:00+05:30`);
+    from.setUTCDate(from.getUTCDate() - days + 1);
+  }
+  return { key: period, from, to: now, timeZone: REPORT_TIME_ZONE };
+}
+
+async function summarizeBookings(listBookings, actor, period) {
+  const counts = Object.fromEntries(Object.values(BOOKING_STATUSES).map((status) => [status, 0]));
+  const trend = new Map();
+  const recentBookings = [];
+  if (period.from) {
+    for (const day = new Date(period.from); day <= period.to; day.setUTCDate(day.getUTCDate() + 1)) {
+      trend.set(REPORT_DAY.format(day), 0);
+    }
+  }
+
+  let totalPages = 1;
+  let totalBookings = 0;
+  for (let page = 1; page <= totalPages; page += 1) {
+    const { items, pagination } = await listBookings(actor, {
+      page,
+      limit: 50,
+      from: period.from,
+      to: period.to
+    });
+    totalPages = pagination.total_pages;
+    totalBookings += items.length;
+
+    for (const booking of items) {
+      if (Object.hasOwn(counts, booking.booking_status)) counts[booking.booking_status] += 1;
+      const requestedAt = new Date(booking.requested_at);
+      if (!Number.isNaN(requestedAt.getTime())) {
+        const day = REPORT_DAY.format(requestedAt);
+        const bucket = period.from ? day : day.slice(0, 7);
+        trend.set(bucket, (trend.get(bucket) ?? 0) + 1);
+      }
+      if (recentBookings.length < 5) {
+        const { id, booking_reference, booking_status, customer_id, service_id, total_amount, currency } = booking;
+        recentBookings.push({ id, booking_reference, booking_status, customer_id, service_id, total_amount, currency });
+      }
+    }
+  }
+
+  return {
+    bookings: {
+      totalBookings,
+      activeBookings: counts[BOOKING_STATUSES.REQUESTED] + counts[BOOKING_STATUSES.ACCEPTED] +
+        counts[BOOKING_STATUSES.CONFIRMED] + counts[BOOKING_STATUSES.IN_PROGRESS],
+      completedBookings: counts[BOOKING_STATUSES.COMPLETED]
+    },
+    bookingStatusBreakdown: Object.entries(counts).map(([status, count]) => ({ status, count })),
+    bookingTrend: Array.from(trend).sort(([a], [b]) => a.localeCompare(b)).map(([date, count]) => ({ date, count })),
+    recentBookings
   };
 }
 
@@ -193,14 +268,15 @@ function getDefaultDeps(deps = {}) {
  *
  * @param {object} [deps]
  */
-async function getDashboardSummary(deps) {
+async function getDashboardSummary(deps, { period = "all", now = new Date(), actor = { type: "admin" } } = {}) {
+  const reportingPeriod = getReportingPeriod(period, now);
   const {
     User: UserModel,
     Provider: ProviderModel,
     Service: ServiceModel,
     ServiceCategory: CategoryModel,
-    Booking: BookingModel,
-    Payment: PaymentModel,
+    listBookings,
+    countPaymentAttention,
     Payout: PayoutModel,
     Dispute: DisputeModel,
     AuditLog: AuditModel
@@ -209,14 +285,13 @@ async function getDashboardSummary(deps) {
   const [
     totalCustomers,
     totalProviders,
+    activeProviders,
     suspendedUsers,
     pendingProviderVerifications,
     activeServices,
     inactiveServices,
     activeCategories,
-    totalBookings,
-    activeBookings,
-    completedBookings,
+    bookingSummary,
     failedOrPendingPayments,
     pendingPayouts,
     openDisputes,
@@ -224,8 +299,10 @@ async function getDashboardSummary(deps) {
   ] = await Promise.all([
     UserModel.countDocuments({ user_role: USER_ROLES.CUSTOMER }),
     UserModel.countDocuments({ user_role: USER_ROLES.PROVIDER }),
+    ProviderModel.countDocuments({ account_status: PROVIDER_ACCOUNT_STATUSES.ACTIVE }),
     UserModel.countDocuments({ account_status: USER_STATUSES.SUSPENDED }),
     ProviderModel.countDocuments({
+      "verification_documents.0": { $exists: true },
       verification_status: {
         $in: [
           PROVIDER_VERIFICATION_STATUSES.PENDING,
@@ -236,23 +313,8 @@ async function getDashboardSummary(deps) {
     ServiceModel.countDocuments({ status: SERVICE_STATUSES.ACTIVE }),
     ServiceModel.countDocuments({ status: { $ne: SERVICE_STATUSES.ACTIVE } }),
     CategoryModel.countDocuments({ status: CATEGORY_STATUSES.ACTIVE }),
-    BookingModel.countDocuments({}),
-    BookingModel.countDocuments({
-      booking_status: {
-        $in: [
-          BOOKING_STATUSES.REQUESTED,
-          BOOKING_STATUSES.ACCEPTED,
-          BOOKING_STATUSES.CONFIRMED,
-          BOOKING_STATUSES.IN_PROGRESS
-        ]
-      }
-    }),
-    BookingModel.countDocuments({ booking_status: BOOKING_STATUSES.COMPLETED }),
-    PaymentModel.countDocuments({
-      payment_status: {
-        $in: [PAYMENT_STATUSES.FAILED, PAYMENT_STATUSES.PENDING]
-      }
-    }),
+    summarizeBookings(listBookings, actor, reportingPeriod),
+    countPaymentAttention(),
     PayoutModel.countDocuments({
       payout_status: {
         $in: [
@@ -274,7 +336,8 @@ async function getDashboardSummary(deps) {
     }),
     AuditModel.find({
       event_type: AUDIT_EVENT_TYPES.ADMINISTRATIVE_AUDIT,
-      action: { $not: /^GET\s+/i }
+      action: { $not: /^GET\s+/i },
+      ...(reportingPeriod.from && { logged_at: { $gte: reportingPeriod.from, $lte: reportingPeriod.to } })
     })
       .select(
         "action event_type resource_type resource_id correlation_reference actor_id actor_role outcome logged_at"
@@ -289,6 +352,7 @@ async function getDashboardSummary(deps) {
     users: {
       totalCustomers,
       totalProviders,
+      activeProviders,
       suspendedUsers,
       pendingProviderVerifications
     },
@@ -297,11 +361,8 @@ async function getDashboardSummary(deps) {
       inactiveServices,
       activeCategories
     },
-    bookings: {
-      totalBookings,
-      activeBookings,
-      completedBookings
-    },
+    period: reportingPeriod,
+    ...bookingSummary,
     actionRequired: {
       pendingProviderVerifications,
       failedOrPendingPayments,

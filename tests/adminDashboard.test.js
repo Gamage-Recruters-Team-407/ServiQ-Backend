@@ -29,7 +29,13 @@ describe("Admin Dashboard Summary Service", () => {
         }
       },
       Provider: {
-        countDocuments: async () => 6
+        countDocuments: async (filter) => {
+          if (filter.account_status) {
+            assert.deepEqual(filter, { account_status: "Active" });
+            return 21;
+          }
+          return 6;
+        }
       },
       Service: {
         countDocuments: async (filter) => (filter.status === "Active" ? 80 : 12)
@@ -37,16 +43,18 @@ describe("Admin Dashboard Summary Service", () => {
       ServiceCategory: {
         countDocuments: async () => 10
       },
-      Booking: {
-        countDocuments: async (filter) => {
-          if (!filter || Object.keys(filter).length === 0) return 250;
-          if (filter.booking_status === "Completed") return 200;
-          return 25;
-        }
+      listBookings: async (_actor, { page, limit }) => {
+        const items = Array.from({ length: limit }, (_, index) => {
+          const position = (page - 1) * limit + index;
+          return {
+            id: String(position),
+            requested_at: "2026-11-04T05:58:05.241Z",
+            booking_status: position < 200 ? "Completed" : position < 225 ? "Requested" : "Cancelled"
+          };
+        });
+        return { items, pagination: { total_pages: 5 } };
       },
-      Payment: {
-        countDocuments: async () => 5
-      },
+      countPaymentAttention: async () => 5,
       Payout: {
         countDocuments: async () => 3
       },
@@ -69,6 +77,7 @@ describe("Admin Dashboard Summary Service", () => {
     assert.deepEqual(summary.users, {
       totalCustomers: 120,
       totalProviders: 35,
+      activeProviders: 21,
       suspendedUsers: 4,
       pendingProviderVerifications: 6
     });
@@ -90,6 +99,49 @@ describe("Admin Dashboard Summary Service", () => {
     });
     assert.equal(summary.recentAuditLogs.length, 1);
     assert.equal(summary.recentAuditLogs[0].description, "Updated user account status");
+  });
+
+  it("filters booking requests and audit events by the selected Colombo calendar period", async () => {
+    const now = new Date("2026-12-08T06:00:00.000Z");
+    const records = [
+      { id: "today", requested_at: "2026-12-08T02:00:00.000Z", booking_status: "Requested" },
+      { id: "first-day", requested_at: "2026-12-01T18:30:00.000Z", booking_status: "Completed" },
+      { id: "previous-day", requested_at: "2026-12-01T18:29:59.999Z", booking_status: "Cancelled" },
+      { id: "older", requested_at: "2026-10-01T00:00:00.000Z", booking_status: "Completed" }
+    ];
+    const model = { countDocuments: async () => 1 };
+    const auditFilters = [];
+    const deps = {
+      User: model, Provider: model, Service: model, ServiceCategory: model,
+      countPaymentAttention: async () => 1, Payout: model, Dispute: model,
+      listBookings: async (_actor, { from, to }) => ({
+        items: records.filter(({ requested_at }) => {
+          const date = new Date(requested_at);
+          return (!from || date >= from) && date <= to;
+        }),
+        pagination: { total_pages: 1 }
+      }),
+      AuditLog: { find: (filter) => {
+        auditFilters.push(filter);
+        return { select: () => ({ sort: () => ({ limit: async () => [] }) }) };
+      } }
+    };
+
+    const lastWeek = await getDashboardSummary(deps, { period: "7d", now });
+    const lastMonth = await getDashboardSummary(deps, { period: "30d", now });
+    const all = await getDashboardSummary(deps, { period: "all", now });
+    assert.deepEqual([lastWeek.bookings.totalBookings, lastMonth.bookings.totalBookings, all.bookings.totalBookings], [2, 3, 4]);
+    assert.equal(lastWeek.period.from.toISOString(), "2026-12-01T18:30:00.000Z");
+    assert.equal(lastMonth.period.from.toISOString(), "2026-11-08T18:30:00.000Z");
+    assert.equal(lastWeek.bookingTrend.length, 7);
+    assert.equal(lastMonth.bookingTrend.length, 30);
+    assert.deepEqual(lastWeek.bookingTrend[0], { date: "2026-12-02", count: 1 });
+    assert.deepEqual(all.bookingTrend, [{ date: "2026-10", count: 1 }, { date: "2026-12", count: 3 }]);
+    assert.deepEqual(lastWeek.recentBookings.map(({ id }) => id), ["today", "first-day"]);
+    assert.deepEqual(lastWeek.bookingStatusBreakdown.find(({ status }) => status === "Completed"), { status: "Completed", count: 1 });
+    assert.deepEqual(auditFilters[0].logged_at, { $gte: lastWeek.period.from, $lte: now });
+    assert.equal(auditFilters[2].logged_at, undefined);
+    assert.deepEqual(lastWeek.actionRequired, lastMonth.actionRequired);
   });
 
   it("deduplicates paired HTTP logs while preserving multiple distinct operations in the same minute and HTTP-only admin actions", () => {
