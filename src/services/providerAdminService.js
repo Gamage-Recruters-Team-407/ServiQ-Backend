@@ -103,7 +103,8 @@ function createProviderAdminService({
         id: String(d._id),
         document_type: d.document_type,
         label: labelFor(d.document_type),
-        uploaded_at: d.uploaded_at
+        uploaded_at: d.uploaded_at,
+        review_status: d.review_status || "Pending"
       })),
       status_history: (provider.status_history || [])
         .map((h) => ({ type: h.type, from: h.from, to: h.to, reason: h.reason || null, by_name: h.by_name || null, at: h.at }))
@@ -192,7 +193,7 @@ function createProviderAdminService({
   }
 
   // Provider status, linked User status, provider history and the AuditLog row are written in ONE transaction.
-  async function reviewVerification(admin, providerId, { action, reason }) {
+  async function reviewVerification(admin, providerId, { action, reason, invalid_document_ids: invalidIds = [] }) {
     let provider;
     let activation = { activated: false, reason: null };
 
@@ -205,6 +206,10 @@ function createProviderAdminService({
       if (!reviewable) throw new AppError("There is no pending verification to review.", 409, "NOT_REVIEWABLE");
       if (action === "reject" && !(reason && reason.trim()))
         throw validationError([{ field: "reason", message: "Enter a reason for rejecting." }]);
+      const docIds = new Set(provider.verification_documents.map((d) => String(d._id)));
+      const unknown = (invalidIds || []).filter((id) => !docIds.has(String(id)));
+      if (unknown.length)
+        throw validationError([{ field: "invalid_document_ids", message: "One or more documents do not belong to this provider." }]);
 
       const before = snapshot(provider, user);
       const fromLabel = verificationLabel(provider);
@@ -216,10 +221,20 @@ function createProviderAdminService({
       if (action === "approve") {
         provider.verification_status = V.VERIFIED;
         provider.verification_rejection_reason = undefined;
-        provider.verification_documents.forEach((d) => { d.verified_at = now; d.verified_by = admin._id; });
+        provider.verification_documents.forEach((d) => { d.verified_at = now; d.verified_by = admin._id; d.review_status = "Valid"; });
       } else {
         provider.verification_status = V.REJECTED;
         provider.verification_rejection_reason = reason.trim();
+        // With a list: listed documents are Invalid, the rest are accepted (kept on re-submit).
+        // Without a list: every document is Invalid, so the provider uploads all of them again.
+        const invalid = new Set((invalidIds || []).map(String));
+        const all = invalid.size === 0;
+        provider.verification_documents.forEach((d) => {
+          const bad = all || invalid.has(String(d._id));
+          d.review_status = bad ? "Invalid" : "Valid";
+          d.verified_at = bad ? null : now;
+          d.verified_by = bad ? null : admin._id;
+        });
       }
       provider.verification_reviewed_by = admin._id;
       provider.verification_reviewed_at = now;

@@ -10,7 +10,16 @@ function createProviderVerificationController(service = providerVerificationServ
         return next(error);
       }
     },
-
+      myDocument: async (req, res, next) => {
+      try {
+        const { absPath, filename } = await service.getMyDocumentFile(req.user._id, req.params.docId);
+        res.setHeader("Content-Disposition", `inline; filename="${filename}"`);
+        res.setHeader("Cache-Control", "private, no-store");
+        return res.sendFile(absPath);
+      } catch (error) {
+        return next(error);
+      }
+    },
     submit: async (req, res, next) => {
       try {
         const data = await service.submitVerification(req.user._id, req.files);
