@@ -1,7 +1,8 @@
 const { providerService } = require("../services/providerService");
+const { providerCompareService } = require("../services/providerCompareService");
 const { AppError } = require("../utils/authUtils");
 
-function createProviderController(service = providerService) {
+function createProviderController(service = providerService, compareService = providerCompareService) {
   return {
         listCategories: async (req, res, next) => {
       try {
@@ -56,7 +57,7 @@ function createProviderController(service = providerService) {
           .map((id) => id.trim())
           .filter(Boolean);
 
-        const data = await service.compareProviders(ids);
+        const data = await compareService.compareProviders(ids);
         return res.status(200).json({
           success: true,
           message: "Providers compared successfully.",

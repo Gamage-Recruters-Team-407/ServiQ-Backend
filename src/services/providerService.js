@@ -1,21 +1,15 @@
 const mongoose = require("mongoose");
 const User = require("../models/User");
 const Provider = require("../models/Provider");
-const Service = require("../models/Service");
-const ProviderSchedule = require("../models/ProviderSchedule");
 const ServiceCategory = require("../models/ServiceCategory");
 const {
   USER_ROLES,
   PROVIDER_TYPES,
   PROVIDER_VERIFICATION_STATUSES,
   PROVIDER_ACCOUNT_STATUSES,
-  SERVICE_STATUSES,
-  PRICING_TYPES,
   CATEGORY_STATUSES
 } = require("../constants/enums");
 const { AppError } = require("../utils/authUtils");
-
-const MAX_COMPARE = 3;
 
 const NOT_SUBMITTED = "Not Submitted"; // derived label, not stored
 const ACTIVE_CATEGORY = (CATEGORY_STATUSES && CATEGORY_STATUSES.ACTIVE) || "Active";
@@ -217,106 +211,6 @@ function createProviderService({ UserModel = User, ProviderModel = Provider, Ser
     return isEligible(await getProviderById(providerId));
   }
 
-  function pricingUnit(pricingType) {
-    if (pricingType === PRICING_TYPES.HOURLY) return "hour";
-    if (pricingType === PRICING_TYPES.QUOTE) return "quote";
-    return "service";
-  }
-
-  function todayString() {
-    return new Date().toISOString().slice(0, 10);
-  }
-
-  // Dev6: side-by-side compare payload shaped for the frontend compare page
-  async function compareProviders(rawIds = []) {
-    const ids = [...new Set(rawIds.map((id) => String(id || "").trim()).filter(Boolean))];
-
-    if (!ids.length) {
-      throw new AppError("Provide at least one provider id in ?ids=", 400, "VALIDATION_ERROR");
-    }
-    if (ids.length > MAX_COMPARE) {
-      throw new AppError(`You can compare up to ${MAX_COMPARE} providers.`, 400, "VALIDATION_ERROR");
-    }
-
-    const invalid = ids.filter((id) => !mongoose.isValidObjectId(id));
-    if (invalid.length) {
-      throw new AppError("One or more provider ids are invalid.", 400, "INVALID_IDENTIFIER");
-    }
-
-    const providers = await ProviderModel.find({
-      _id: { $in: ids },
-      account_status: PROVIDER_ACCOUNT_STATUSES.ACTIVE,
-      verification_status: PROVIDER_VERIFICATION_STATUSES.VERIFIED
-    });
-
-    const byId = new Map(providers.map((p) => [String(p._id), p]));
-    const ordered = ids.map((id) => byId.get(id)).filter(Boolean);
-    if (!ordered.length) {
-      throw new AppError("No eligible providers found for comparison.", 404, "PROVIDER_NOT_FOUND");
-    }
-
-    const userIds = ordered.map((p) => p.user_id);
-    const providerIds = ordered.map((p) => p._id);
-
-    const today = todayString();
-    const [users, services, blockedToday] = await Promise.all([
-      UserModel.find({ _id: { $in: userIds } }).lean(),
-      Service.find({
-        provider_id: { $in: providerIds },
-        status: SERVICE_STATUSES.ACTIVE
-      })
-        .sort({ "price.amount": 1 })
-        .lean(),
-      // ProviderSchedule stores blocked periods; full-day block today => unavailable
-      ProviderSchedule.find({
-        provider: { $in: userIds },
-        date: today,
-        fullDay: true
-      })
-        .select("provider")
-        .lean()
-    ]);
-
-    const userById = new Map(users.map((u) => [String(u._id), u]));
-    const blockedUserIds = new Set(blockedToday.map((s) => String(s.provider)));
-
-    const cheapestServiceByProvider = new Map();
-    for (const service of services) {
-      const key = String(service.provider_id);
-      if (!cheapestServiceByProvider.has(key)) {
-        cheapestServiceByProvider.set(key, service);
-      }
-    }
-
-    const compared = ordered.map((provider) => {
-      const user = userById.get(String(provider.user_id));
-      const bi = provider.business_information || {};
-      const exp = provider.experience || {};
-      const ca = provider.coverage_area || {};
-      const isBusiness = provider.provider_type === PROVIDER_TYPES.BUSINESS;
-      const service = cheapestServiceByProvider.get(String(provider._id));
-
-      return {
-        id: String(provider._id),
-        name:
-          isBusiness && bi.business_name
-            ? bi.business_name
-            : `${user?.first_name || ""} ${user?.last_name || ""}`.trim() || "Provider",
-        service: service?.name || null,
-        city: (ca.cities || [])[0] || null,
-        years: exp.years_of_experience ?? 0,
-        rating: provider.rating_average ?? 0,
-        reviews: provider.rating_count ?? 0,
-        price: service?.price?.amount ?? null,
-        unit: service ? pricingUnit(service.price?.pricing_type) : null,
-        verified: provider.verification_status === PROVIDER_VERIFICATION_STATUSES.VERIFIED,
-        available: !blockedUserIds.has(String(provider.user_id)),
-        skills: (exp.skills || []).join(", ") || null
-      };
-    });
-
-    return { providers: compared };
-  }
 
   return {
     getMyProfile,
@@ -325,8 +219,7 @@ function createProviderService({ UserModel = User, ProviderModel = Provider, Ser
     getPublicProfile,
     getProviderById,
     isProviderEligible,
-    listServiceCategories,
-    compareProviders
+    listServiceCategories
   };
 }
 
