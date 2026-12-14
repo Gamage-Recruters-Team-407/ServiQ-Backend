@@ -1,0 +1,196 @@
+const Earnings = require("../models/Earnings");
+const Payout = require("../models/Payout");
+const Provider = require("../models/Provider");
+const User = require("../models/User");
+const AppError = require("../utils/AppError");
+const { recordAuditLog } = require("../utils/auditLogger");
+const { PAYOUT_STATUSES, EARNINGS_STATUSES, AUDIT_EVENT_TYPES } = require("../constants/enums");
+
+const PAYOUT_SUMMARY_STATUSES = [
+  PAYOUT_STATUSES.PENDING,
+  PAYOUT_STATUSES.AWAITING_APPROVAL,
+  PAYOUT_STATUSES.PROCESSING,
+  PAYOUT_STATUSES.FAILED,
+  PAYOUT_STATUSES.REQUIRES_REVIEW
+];
+
+const PAYOUT_REVIEW_ACTIONS = {
+  submit_for_approval: { from: PAYOUT_STATUSES.PENDING, to: PAYOUT_STATUSES.AWAITING_APPROVAL, auditAction: "PAYOUT_SUBMITTED_FOR_APPROVAL" },
+  approve: { from: PAYOUT_STATUSES.AWAITING_APPROVAL, to: PAYOUT_STATUSES.APPROVED, auditAction: "PAYOUT_APPROVED" },
+  reject: { from: PAYOUT_STATUSES.AWAITING_APPROVAL, to: PAYOUT_STATUSES.REJECTED, auditAction: "PAYOUT_REJECTED" }
+};
+
+const REPORTS = {
+  payouts: {
+    model: Payout,
+    statusField: "payout_status",
+    dateField: "created_at",
+    fields: "payout_reference provider_id payout_amount currency payout_status payout_method created_at initiated_at completed_at"
+  },
+  earnings: {
+    model: Earnings,
+    statusField: "earnings_status",
+    dateField: "calculated_at",
+    fields: "provider_id booking_id payout_id transaction_amount commission_amount earnings_amount adjustment_amount currency earnings_status calculated_at"
+  }
+};
+
+const providerDetails = {
+  path: "provider_id",
+  model: Provider,
+  select: "provider_type business_information.business_name user_id",
+  populate: { path: "user_id", model: User, select: "first_name last_name" },
+  transform: (provider, id) => {
+    const person = provider?.user_id;
+    const personalName = [person?.first_name, person?.last_name].filter(Boolean).join(" ");
+    const businessName = provider?.business_information?.business_name;
+    return { id: String(id), name: (provider?.provider_type === "Business" && businessName) || personalName || null };
+  }
+};
+
+function buildFilter({ providerId, payoutId, status, from, to, search }, report) {
+  const filter = {};
+  if (providerId) filter.provider_id = providerId;
+  if (payoutId) filter.payout_id = payoutId;
+  if (status) filter[report.statusField] = status;
+  if (search) filter.payout_reference = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+  if (from || to) {
+    const range = {};
+    if (from) range.$gte = new Date(`${from}T00:00:00+05:30`);
+    if (to) {
+      const nextDay = new Date(`${to}T00:00:00+05:30`);
+      nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+      range.$lt = nextDay;
+    }
+    filter[report.dateField] = range;
+  }
+  return filter;
+}
+
+async function listFinanceRecords(kind, query) {
+  const report = REPORTS[kind];
+  const { page, limit, sortOrder } = query;
+  const direction = sortOrder === "asc" ? 1 : -1;
+  const filter = buildFilter(query, report);
+  const counts = kind === "payouts" ? payoutStatusCounts(query, report) : undefined;
+  const [records, total, statusCounts] = await Promise.all([
+    report.model.find(filter).select(report.fields).populate(providerDetails)
+      .sort({ [report.dateField]: direction, _id: direction }).skip((page - 1) * limit).limit(limit).lean(),
+    report.model.countDocuments(filter),
+    counts
+  ]);
+  if (kind === "earnings" && !query.payoutId) await attachLinkedPayouts(records);
+  return { records, pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) }, statusCounts };
+}
+
+async function attachLinkedPayouts(records) {
+  const ids = [...new Set(records.flatMap((record) => record.payout_id ? [String(record.payout_id)] : []))];
+  if (!ids.length) return;
+
+  const payouts = await Payout.find({ _id: { $in: ids } })
+    .select("provider_id payout_reference payout_status").lean();
+  const byId = new Map(payouts.map((payout) => [String(payout._id), payout]));
+  for (const record of records) {
+    const payout = byId.get(String(record.payout_id));
+    if (payout && String(payout.provider_id) === record.provider_id?.id) {
+      record.linked_payout = { id: String(payout._id), reference: payout.payout_reference, status: payout.payout_status };
+    }
+  }
+}
+
+async function payoutStatusCounts(query, report) {
+  const filter = buildFilter({ ...query, status: undefined }, report);
+  const counts = await Promise.all(PAYOUT_SUMMARY_STATUSES.map((status) =>
+    report.model.countDocuments({ ...filter, payout_status: status })
+  ));
+  return Object.fromEntries(PAYOUT_SUMMARY_STATUSES.map((status, index) => [status, counts[index]]));
+}
+
+async function getFinanceRecord(kind, id) {
+  const report = REPORTS[kind];
+  const fields = kind === "payouts" ? report.fields + " destination_ref failure_reason external_txn_ref" : report.fields;
+  const record = await report.model.findById(id).select(fields).populate(providerDetails).lean();
+  if (!record) throw new AppError("Record not found.", 404, "FINANCE_RECORD_NOT_FOUND");
+  if (kind === "payouts") {
+    const { destination_ref, failure_reason, ...details } = record;
+    if (record.payout_status === PAYOUT_STATUSES.REJECTED) {
+      details.rejection_reason = failure_reason || null;
+    }
+    if ([PAYOUT_STATUSES.FAILED, PAYOUT_STATUSES.REQUIRES_REVIEW].includes(record.payout_status)) {
+      details.failure_reason = failure_reason || null;
+    }
+    if (PAYOUT_REVIEW_ACTIONS.approve.from === record.payout_status || PAYOUT_REVIEW_ACTIONS.submit_for_approval.from === record.payout_status) {
+      details.eligibility = await getPayoutEligibility({ ...details, provider_id: details.provider_id?.id, destination_ref }, Earnings);
+    }
+    return details;
+  }
+  await attachLinkedPayouts([record]);
+  return record;
+}
+
+async function getPayoutEligibility(payout, EarningsModel, session) {
+  const destinationConfigured = Boolean(payout.destination_ref?.trim());
+  const amountValid = Number.isFinite(payout.payout_amount) && payout.payout_amount > 0;
+  const linkedEarnings = await EarningsModel.find({ payout_id: payout._id }, null, { session })
+    .select("provider_id earnings_status earnings_amount currency").lean();
+  const eligibleEarnings = linkedEarnings.filter((earning) =>
+    String(earning.provider_id) === String(payout.provider_id) &&
+    earning.currency === payout.currency &&
+    earning.earnings_status === EARNINGS_STATUSES.AVAILABLE &&
+    Number.isFinite(earning.earnings_amount)
+  );
+  const totalCents = eligibleEarnings.reduce((sum, earning) => sum + Math.round(earning.earnings_amount * 100), 0);
+  const shortfall = amountValid ? Math.max(0, Math.round(payout.payout_amount * 100) - totalCents) / 100 : null;
+  let issue = null;
+  if (!destinationConfigured || !amountValid) {
+    issue = "A positive amount and payout destination are required to continue.";
+  } else if (!linkedEarnings.length || eligibleEarnings.length !== linkedEarnings.length || shortfall > 0) {
+    issue = "Linked available earnings must cover the payout and match its provider and currency.";
+  }
+  return { destinationConfigured, eligibleLinkedTotal: totalCents / 100, shortfall, issue };
+}
+
+async function reviewPayout({ id, action, reason, req }, {
+  PayoutModel = Payout,
+  EarningsModel = Earnings,
+  auditLogger = recordAuditLog,
+  transaction = (operation) => PayoutModel.db.transaction(operation)
+} = {}) {
+  const actorId = req.user._id ?? req.user.id;
+  if (!Object.hasOwn(PAYOUT_REVIEW_ACTIONS, action)) {
+    throw new AppError("Invalid payout action.", 400, "INVALID_PAYOUT_ACTION");
+  }
+  const { from, to, auditAction } = PAYOUT_REVIEW_ACTIONS[action];
+  const statusChanged = () => new AppError(`This payout is no longer ${from}.`, 409, "PAYOUT_STATUS_CHANGED");
+
+  return transaction(async (session) => {
+    const payout = await PayoutModel.findById(id, "payout_status provider_id payout_amount currency destination_ref", { session }).lean();
+    if (!payout) throw new AppError("Payout not found.", 404, "FINANCE_RECORD_NOT_FOUND");
+    if (payout.payout_status !== from) throw statusChanged();
+    if (action !== "reject") {
+      const { issue } = await getPayoutEligibility(payout, EarningsModel, session);
+      if (issue) throw new AppError(issue, 409, "PAYOUT_INELIGIBLE");
+    }
+
+    const update = { payout_status: to };
+    if (action === "approve") update.approved_by = actorId;
+    if (action === "reject") update.failure_reason = reason;
+    const result = await PayoutModel.updateOne({ _id: id, payout_status: from }, { $set: update }, { session, runValidators: true });
+    if (result.modifiedCount !== 1) throw statusChanged();
+
+    await auditLogger({
+      req,
+      session,
+      eventType: AUDIT_EVENT_TYPES.ADMINISTRATIVE_AUDIT,
+      action: auditAction,
+      resourceType: "Payout",
+      resourceId: id,
+      previousState: { payout_status: payout.payout_status },
+      newState: action === "reject" ? { payout_status: to } : update,
+      reason
+    });
+    return { _id: id, payout_status: to };
+  });
+}
+
+module.exports = { listFinanceRecords, getFinanceRecord, reviewPayout };

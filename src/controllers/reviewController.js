@@ -9,6 +9,10 @@ function createReviewController({
     );
   }
 
+  // =====================================
+  // ERROR HANDLING
+  // =====================================
+
   function handleError(error, res, next) {
     const knownErrors = [
       "ReviewServiceError",
@@ -35,6 +39,10 @@ function createReviewController({
     }
   };
 
+  // =====================================
+  // CUSTOMER - SUBMIT REVIEW
+  // =====================================
+
   const submitReview = wrap(async (req, res) => {
     const result = await reviewService.submitReview({
       userId: req.user._id,
@@ -47,6 +55,10 @@ function createReviewController({
       data: result
     });
   });
+
+  // =====================================
+  // CUSTOMER - GET MY REVIEWS
+  // =====================================
 
   const getMyReviews = wrap(async (req, res) => {
     const result = await reviewService.getMyReviews({
@@ -61,6 +73,60 @@ function createReviewController({
     });
   });
 
+  // =====================================
+  // CUSTOMER - GET ONE REVIEW
+  // =====================================
+
+  const getMyReviewById = wrap(async (req, res) => {
+    const review = await reviewService.getMyReviewById({
+      userId: req.user._id,
+      reviewId: req.params.reviewId
+    });
+
+    res.json({
+      success: true,
+      data: review
+    });
+  });
+
+  // =====================================
+  // CUSTOMER - UPDATE REVIEW
+  // =====================================
+
+  const updateReview = wrap(async (req, res) => {
+    const updated = await reviewService.updateReview({
+      userId: req.user._id,
+      reviewId: req.params.reviewId,
+      payload: req.body
+    });
+
+    let ratingSynced = true;
+
+    try {
+      await ratingService.refreshProviderRating(
+        updated.providerId
+      );
+    } catch (error) {
+      ratingSynced = false;
+
+      console.error(
+        "Provider rating cache refresh failed:",
+        error
+      );
+    }
+
+    res.json({
+      success: true,
+      message: "Review updated and awaiting admin approval",
+      data: updated,
+      ratingCacheSynced: ratingSynced
+    });
+  });
+
+  // =====================================
+  // PUBLIC - GET PUBLISHED REVIEWS
+  // =====================================
+
   const getPublishedReviews = wrap(async (req, res) => {
     const result = await reviewService.getPublishedReviews({
       providerId: req.params.providerId,
@@ -74,6 +140,10 @@ function createReviewController({
     });
   });
 
+  // =====================================
+  // PUBLIC - PROVIDER RATING SUMMARY
+  // =====================================
+
   const getProviderRatingSummary = wrap(async (req, res) => {
     const summary =
       await ratingService.getProviderRatingSummary(
@@ -85,6 +155,10 @@ function createReviewController({
       data: summary
     });
   });
+
+  // =====================================
+  // ADMIN - GET REVIEWS
+  // =====================================
 
   const getAdminReviews = wrap(async (req, res) => {
     const result = await reviewService.getAdminReviews({
@@ -100,6 +174,10 @@ function createReviewController({
       data: result
     });
   });
+
+  // =====================================
+  // ADMIN - APPROVE / REJECT / HIDE
+  // =====================================
 
   const moderateReview = wrap(async (req, res) => {
     const result = await reviewService.moderateReview({
@@ -138,9 +216,15 @@ function createReviewController({
     });
   });
 
+  // =====================================
+  // RETURN CONTROLLERS
+  // =====================================
+
   return {
     submitReview,
     getMyReviews,
+    getMyReviewById,
+    updateReview,
     getPublishedReviews,
     getProviderRatingSummary,
     getAdminReviews,

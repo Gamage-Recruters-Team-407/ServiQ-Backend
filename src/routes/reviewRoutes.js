@@ -21,41 +21,74 @@ function createReviewRoutes(controller) {
     authorizeRoles(USER_ROLES.ADMIN)
   ];
 
-  // Customer APIs
+  // =====================================
+  // CUSTOMER APIs
+  // =====================================
+
+  // Submit a new review
   router.post(
     "/",
     ...customer,
     controller.submitReview
   );
 
+  // Get logged-in customer's reviews
   router.get(
     "/me",
     ...customer,
     controller.getMyReviews
   );
 
-  // Admin APIs
+  // Update an existing review
+  router.patch(
+    "/:reviewId",
+    ...customer,
+    controller.updateReview
+  );
+
+  // =====================================
+  // ADMIN APIs
+  // =====================================
+
+  // Get reviews for admin moderation
   router.get(
     "/admin",
     ...admin,
     controller.getAdminReviews
   );
 
+  // Approve, reject, or hide a review
   router.patch(
     "/admin/:reviewId/moderate",
     ...admin,
     controller.moderateReview
   );
 
-  // Public APIs
+  // =====================================
+  // PUBLIC APIs
+  // =====================================
+
+  // Get provider rating summary
   router.get(
     "/providers/:providerId/summary",
     controller.getProviderRatingSummary
   );
 
+  // Get published provider reviews
   router.get(
     "/providers/:providerId",
     controller.getPublishedReviews
+  );
+
+  // =====================================
+  // CUSTOMER - GET SINGLE REVIEW
+  // =====================================
+
+  // Keep parameter routes after fixed paths
+  router.get(
+    "/:reviewId",
+    ...customer,
+    controller.getMyReviewById
   );
 
   return router;

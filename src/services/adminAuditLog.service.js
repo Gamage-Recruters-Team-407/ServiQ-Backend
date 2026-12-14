@@ -1,11 +1,12 @@
 const AuditLog = require("../models/AuditLog");
 const User = require("../models/User");
-const { AUDIT_OUTCOMES } = require("../constants/enums");
+const { AUDIT_EVENT_TYPES, AUDIT_OUTCOMES } = require("../constants/enums");
 const { formatAuditDescription } = require("./adminDashboard.service");
 const { sanitizeAuditState } = require("../utils/auditLogger");
 
 const OBJECT_ID_REGEX = /^[0-9a-fA-F]{24}$/;
 const ROUTINE_GET_REGEX = /^GET\s+/i;
+const ROUTINE_AI_ACTIONS = ["AI_SEARCH_EXECUTED", "AI_RECOMMENDATIONS_FETCHED", "AI_ASSISTANT_REPLIED"];
 
 function escapeRegex(value = "") {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -20,9 +21,11 @@ function isRoutineGetLog(log = {}) {
 
 function classifyAuditEvent(log = {}) {
   const routine = isRoutineGetLog(log);
+  const routineAI = log.event_type === AUDIT_EVENT_TYPES.AI_OPERATIONAL &&
+    log.outcome === AUDIT_OUTCOMES.SUCCESS && ROUTINE_AI_ACTIONS.includes(log.action);
   return {
     is_routine_read: routine,
-    classification: routine ? "Routine Read" : "Significant Event"
+    classification: routine ? "Routine Read" : routineAI ? "Routine AI Operation" : "Significant Event"
   };
 }
 
@@ -95,9 +98,13 @@ function buildAuditLogFilter({
     });
   } else if (classification === "significant") {
     conditions.push({
-      $or: [
-        { action: { $not: ROUTINE_GET_REGEX } },
-        { outcome: { $ne: AUDIT_OUTCOMES.SUCCESS } }
+      $nor: [
+        { action: ROUTINE_GET_REGEX, outcome: AUDIT_OUTCOMES.SUCCESS },
+        {
+          event_type: AUDIT_EVENT_TYPES.AI_OPERATIONAL,
+          action: { $in: ROUTINE_AI_ACTIONS },
+          outcome: AUDIT_OUTCOMES.SUCCESS
+        }
       ]
     });
   }

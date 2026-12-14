@@ -37,7 +37,8 @@ function errorHandler(err, req, res, next) {
   return res.status(statusCode).json({
     success: false,
     code,
-    message
+    message,
+    ...(Array.isArray(err.errors) && err.errors.length > 0 ? { errors: err.errors } : {})
   });
 }
 

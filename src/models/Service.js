@@ -6,7 +6,18 @@ const serviceSchema = new mongoose.Schema(
     provider_id: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Provider",
-      required: true,
+      default: null,
+      index: true
+    },
+    catalog_service_id: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Service",
+      default: null,
+      index: true
+    },
+    is_catalog_template: {
+      type: Boolean,
+      default: false,
       index: true
     },
     category_id: {
@@ -68,6 +79,15 @@ const serviceSchema = new mongoose.Schema(
     availability_info: {
       type: String,
       trim: true
+    },
+    fees: {
+      inspection_fee: { type: Number, min: 0 },
+      inspection_fee_note: { type: String, trim: true },
+      additional_charges: { type: String, trim: true }
+    },
+    emergency_callouts: {
+      supported: { type: Boolean },
+      note: { type: String, trim: true }
     }
   },
   {

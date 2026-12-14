@@ -34,6 +34,14 @@ describe("Admin Dashboard Summary Service", () => {
             assert.deepEqual(filter, { account_status: "Active" });
             return 21;
           }
+          if (filter["verification_documents.0"].$exists === false) {
+            assert.ok(["Pending", "Under Review"].includes(filter.verification_status));
+            return filter.verification_status === "Pending" ? 7 : 1;
+          }
+          assert.deepEqual(filter, {
+            "verification_documents.0": { $exists: true },
+            verification_status: { $in: ["Pending", "Under Review"] }
+          });
           return 6;
         }
       },
@@ -54,9 +62,7 @@ describe("Admin Dashboard Summary Service", () => {
         });
         return { items, pagination: { total_pages: 5 } };
       },
-      Payment: {
-        countDocuments: async () => 5
-      },
+      countPaymentAttention: async () => 5,
       Payout: {
         countDocuments: async () => 3
       },
@@ -99,6 +105,7 @@ describe("Admin Dashboard Summary Service", () => {
       pendingPayouts: 3,
       openDisputes: 2
     });
+    assert.deepEqual(summary.providerVerification, { notSubmitted: 7, underReviewWithoutDocuments: 1 });
     assert.equal(summary.recentAuditLogs.length, 1);
     assert.equal(summary.recentAuditLogs[0].description, "Updated user account status");
   });
@@ -106,7 +113,11 @@ describe("Admin Dashboard Summary Service", () => {
   it("filters booking requests and audit events by the selected Colombo calendar period", async () => {
     const now = new Date("2026-12-08T06:00:00.000Z");
     const records = [
-      { id: "today", requested_at: "2026-12-08T02:00:00.000Z", booking_status: "Requested" },
+      {
+        id: "today", requested_at: "2026-12-08T02:00:00.000Z", booking_status: "Requested",
+        customer: { name: "Sample Customer", email: "private@example.test" },
+        service: { name: "Plumbing" }, provider: { name: "Sample Provider" }
+      },
       { id: "first-day", requested_at: "2026-12-01T18:30:00.000Z", booking_status: "Completed" },
       { id: "previous-day", requested_at: "2026-12-01T18:29:59.999Z", booking_status: "Cancelled" },
       { id: "older", requested_at: "2026-10-01T00:00:00.000Z", booking_status: "Completed" }
@@ -115,7 +126,7 @@ describe("Admin Dashboard Summary Service", () => {
     const auditFilters = [];
     const deps = {
       User: model, Provider: model, Service: model, ServiceCategory: model,
-      Payment: model, Payout: model, Dispute: model,
+      countPaymentAttention: async () => 1, Payout: model, Dispute: model,
       listBookings: async (_actor, { from, to }) => ({
         items: records.filter(({ requested_at }) => {
           const date = new Date(requested_at);
@@ -140,6 +151,12 @@ describe("Admin Dashboard Summary Service", () => {
     assert.deepEqual(lastWeek.bookingTrend[0], { date: "2026-12-02", count: 1 });
     assert.deepEqual(all.bookingTrend, [{ date: "2026-10", count: 1 }, { date: "2026-12", count: 3 }]);
     assert.deepEqual(lastWeek.recentBookings.map(({ id }) => id), ["today", "first-day"]);
+    assert.equal(lastWeek.recentBookings[0].customer_name, "Sample Customer");
+    assert.equal(lastWeek.recentBookings[0].service_name, "Plumbing");
+    assert.equal(lastWeek.recentBookings[0].provider_name, "Sample Provider");
+    assert.equal(lastWeek.recentBookings[0].requested_at, records[0].requested_at);
+    assert.equal(lastWeek.recentBookings[0].customer, undefined);
+    assert.equal(lastWeek.recentBookings[1].customer_name, null);
     assert.deepEqual(lastWeek.bookingStatusBreakdown.find(({ status }) => status === "Completed"), { status: "Completed", count: 1 });
     assert.deepEqual(auditFilters[0].logged_at, { $gte: lastWeek.period.from, $lte: now });
     assert.equal(auditFilters[2].logged_at, undefined);
