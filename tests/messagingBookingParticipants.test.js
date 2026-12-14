@@ -54,6 +54,7 @@ test("resolves profile IDs to the other booking participant's user ID", async ()
   });
   assert.equal(customerView.senderUserId, ids.customerUser);
   assert.equal(customerView.recipientUserId, ids.providerUser);
+  assert.equal(customerView.providerProfileId, ids.providerProfile);
   assert.equal(customerView.bookingStatus, "Accepted");
 
   const providerView = await resolveParticipants({

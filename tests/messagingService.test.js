@@ -11,7 +11,7 @@ const bookingId = "665f00000000000000000001";
 const customerUserId = "665f00000000000000000004";
 const providerUserId = "665f00000000000000000005";
 
-function createResolver(bookingStatus = "Accepted") {
+function createResolver(bookingStatus = "Confirmed") {
   return async ({ bookingId: requestedBookingId, userId, userRole }) => {
     assert.equal(requestedBookingId, bookingId);
     const isCustomer = userRole === USER_ROLES.CUSTOMER && userId === customerUserId;
@@ -23,6 +23,8 @@ function createResolver(bookingStatus = "Accepted") {
     }
     return {
       bookingId,
+      customerProfileId: "665f00000000000000000002",
+      providerProfileId: "665f00000000000000000003",
       bookingStatus,
       senderUserId: userId,
       recipientUserId: isCustomer ? providerUserId : customerUserId
@@ -132,8 +134,44 @@ test("rejects messages for ended bookings", async () => {
       bookingId,
       content: "A follow-up"
     }),
-    (error) => error.code === "MESSAGING_CLOSED" && error.statusCode === 409
+    (error) => error.code === "MESSAGING_NOT_CONFIRMED" && error.statusCode === 409
   );
+});
+
+test("rejects sending and reacting before a booking is confirmed", async () => {
+  for (const bookingStatus of ["Requested", "Accepted", "In Progress"]) {
+    let databaseTouched = false;
+    const service = createMessagingService({
+      resolveBookingParticipants: createResolver(bookingStatus),
+      Communication: {
+        create: async () => {
+          databaseTouched = true;
+        },
+        findOne: async () => {
+          databaseTouched = true;
+        }
+      }
+    });
+    const request = {
+      userId: customerUserId,
+      userRole: USER_ROLES.CUSTOMER,
+      bookingId
+    };
+
+    await assert.rejects(
+      service.sendMessage({ ...request, content: "Not yet" }),
+      (error) => error.code === "MESSAGING_NOT_CONFIRMED" && error.statusCode === 409
+    );
+    await assert.rejects(
+      service.setMessageReaction({
+        ...request,
+        messageId: "665f00000000000000000008",
+        emoji: "👍"
+      }),
+      (error) => error.code === "MESSAGING_NOT_CONFIRMED" && error.statusCode === 409
+    );
+    assert.equal(databaseTouched, false);
+  }
 });
 
 test("returns only messages attached to the resolved booking in chronological order", async () => {
@@ -143,7 +181,7 @@ test("returns only messages attached to the resolved booking in chronological or
   ];
   let query;
   const service = createMessagingService({
-    resolveBookingParticipants: createResolver(),
+    resolveBookingParticipants: createResolver("Confirmed"),
     Communication: {
       find: (filter) => {
         query = filter;
@@ -160,26 +198,80 @@ test("returns only messages attached to the resolved booking in chronological or
 
   assert.deepEqual(query, { booking_id: bookingId });
   assert.deepEqual(result.items.map((item) => item.content), ["First", "Reply"]);
-  assert.equal(result.meta.booking_status, "Accepted");
+  assert.equal(result.meta.booking_status, "Confirmed");
 });
 
-test("keeps ended booking history readable", async () => {
-  const messages = [
-    { _id: "message-1", booking_id: bookingId, sender_id: customerUserId, recipient_id: providerUserId, content: "Before completion", communication_status: "Sent" }
-  ];
+test("denies history access for every non-confirmed booking", async () => {
+  for (const bookingStatus of [
+    "Requested",
+    "Accepted",
+    "In Progress",
+    "Completed",
+    "Cancelled",
+    "Rejected"
+  ]) {
+    let historyQueried = false;
+    const service = createMessagingService({
+      resolveBookingParticipants: createResolver(bookingStatus),
+      Communication: {
+        find: () => {
+          historyQueried = true;
+          return queryResult([]);
+        }
+      }
+    });
+
+    await assert.rejects(
+      service.getMessages({
+        userId: customerUserId,
+        userRole: USER_ROLES.CUSTOMER,
+        bookingId
+      }),
+      (error) => error.code === "MESSAGING_NOT_CONFIRMED" && error.statusCode === 409
+    );
+    assert.equal(historyQueried, false);
+  }
+});
+
+test("excludes unconfirmed bookings from the conversation list", async () => {
+  const pendingBookingId = "665f00000000000000000009";
   const service = createMessagingService({
-    resolveBookingParticipants: createResolver("Completed"),
-    Communication: { find: () => queryResult(messages) }
+    resolveBookingParticipants: async ({ bookingId: requestedBookingId }) => ({
+      bookingId: requestedBookingId,
+      bookingStatus: requestedBookingId === bookingId ? "Confirmed" : "Accepted",
+      senderUserId: customerUserId,
+      recipientUserId: providerUserId
+    }),
+    Communication: {
+      aggregate: async () => [bookingId, pendingBookingId].map((id) => ({
+        _id: id,
+        unread_count: 0,
+        latest_message: {
+          _id: `message-${id}`,
+          booking_id: id,
+          sender_id: customerUserId,
+          recipient_id: providerUserId,
+          content: "Saved",
+          communication_status: "Sent",
+          sent_at: new Date()
+        }
+      }))
+    },
+    User: {
+      findById: () => queryResult({
+        _id: providerUserId,
+        first_name: "Provider",
+        last_name: "Name"
+      })
+    }
   });
 
-  const result = await service.getMessages({
-    userId: customerUserId,
-    userRole: USER_ROLES.CUSTOMER,
-    bookingId
-  });
+  const result = await service.getConversations(
+    { userId: customerUserId, userRole: USER_ROLES.CUSTOMER },
+    { limit: 20 }
+  );
 
-  assert.equal(result.items.length, 1);
-  assert.equal(result.meta.booking_status, "Completed");
+  assert.deepEqual(result.items.map((item) => item.booking_id), [bookingId]);
 });
 
 test("denies non-participants access to history, sending, and read receipts", async () => {
@@ -354,7 +446,7 @@ test("rejects reactions for ended bookings and unsupported emoji", async () => {
       messageId: "message-1",
       emoji: "👍"
     }),
-    (error) => error.code === "MESSAGING_CLOSED" && error.statusCode === 409
+    (error) => error.code === "MESSAGING_NOT_CONFIRMED" && error.statusCode === 409
   );
   assert.equal(databaseTouched, false);
 
@@ -410,6 +502,15 @@ test("lists conversations with unread counts and the other booking participant",
         last_name: "Perera",
         profile_image: null
       })
+    },
+    Provider: {
+      findById: (id) => {
+        assert.equal(id, "665f00000000000000000003");
+        return queryResult({
+          provider_type: "Business",
+          business_information: { business_name: "Lakshan Car Center" }
+        });
+      }
     }
   });
 
@@ -424,7 +525,7 @@ test("lists conversations with unread counts and the other booking participant",
     [customerUserId, customerUserId]
   );
   assert.equal(pipeline[pipeline.length - 1].$limit, 10);
-  assert.equal(result.items[0].participant.display_name, "Mala Perera");
+  assert.equal(result.items[0].participant.display_name, "Lakshan Car Center");
   assert.equal(result.items[0].unread_count, 3);
   assert.equal(result.items[0].latest_message.content, "Hello");
 });

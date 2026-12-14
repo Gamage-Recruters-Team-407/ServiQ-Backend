@@ -2,18 +2,18 @@ const mongoose = require("mongoose");
 const AppError = require("../../utils/AppError");
 const {
   BOOKING_STATUSES,
-  COMMUNICATION_STATUSES
+  COMMUNICATION_STATUSES,
+  USER_ROLES
 } = require("../../constants/enums");
 const { MESSAGE_REACTIONS } = require("../../constants/messageReactions");
-const { Communication, User } = require("../../models");
+const { Communication, Provider, User } = require("../../models");
 const { resolveBookingParticipants } = require("./bookingParticipantService");
 
-const SENDABLE_BOOKING_STATUSES = new Set([
-  BOOKING_STATUSES.REQUESTED,
-  BOOKING_STATUSES.ACCEPTED,
-  BOOKING_STATUSES.CONFIRMED,
-  BOOKING_STATUSES.IN_PROGRESS
-]);
+function assertCanViewConversation(bookingStatus) {
+  if (bookingStatus !== BOOKING_STATUSES.CONFIRMED) {
+    throw new AppError("Messaging is available after the booking is confirmed", 409, "MESSAGING_NOT_CONFIRMED");
+  }
+}
 
 function toMessageDTO(message) {
   return {
@@ -35,6 +35,7 @@ function toMessageDTO(message) {
 
 function createMessagingService(dependencies = {}) {
   const CommunicationModel = dependencies.Communication || Communication;
+  const ProviderModel = dependencies.Provider || Provider;
   const UserModel = dependencies.User || User;
   const resolveParticipants = dependencies.resolveBookingParticipants || resolveBookingParticipants;
 
@@ -72,12 +73,14 @@ function createMessagingService(dependencies = {}) {
       { $limit: limit }
     ]);
 
-    const items = await Promise.all(rows.map(async (row) => {
+    const conversations = await Promise.all(rows.map(async (row) => {
       const participants = await resolveParticipants({
         bookingId: String(row._id),
         userId,
         userRole
       });
+      if (participants.bookingStatus !== BOOKING_STATUSES.CONFIRMED) return null;
+
       const otherUser = await UserModel.findById(participants.recipientUserId)
         .select("first_name last_name profile_image")
         .lean();
@@ -86,12 +89,23 @@ function createMessagingService(dependencies = {}) {
         throw new AppError("Booking participant not found", 404, "BOOKING_PARTICIPANTS_NOT_FOUND");
       }
 
+      let displayName = `${otherUser.first_name || ""} ${otherUser.last_name || ""}`.trim();
+      if (userRole === USER_ROLES.CUSTOMER && participants.providerProfileId) {
+        const providerProfile = await ProviderModel.findById(participants.providerProfileId)
+          .select("provider_type business_information.business_name")
+          .lean();
+        const businessName = providerProfile?.business_information?.business_name?.trim();
+        if (providerProfile?.provider_type === "Business" && businessName) {
+          displayName = businessName;
+        }
+      }
+
       return {
         booking_id: String(row._id),
         booking_status: participants.bookingStatus,
         participant: {
           id: participants.recipientUserId,
-          display_name: `${otherUser.first_name || ""} ${otherUser.last_name || ""}`.trim(),
+          display_name: displayName,
           profile_image: otherUser.profile_image || null
         },
         latest_message: toMessageDTO(row.latest_message),
@@ -99,11 +113,13 @@ function createMessagingService(dependencies = {}) {
       };
     }));
 
+    const items = conversations.filter(Boolean);
     return { items, meta: { limit } };
   }
 
   async function getMessages({ userId, userRole, bookingId }) {
     const participants = await resolveParticipants({ bookingId, userId, userRole });
+    assertCanViewConversation(participants.bookingStatus);
     const rows = await CommunicationModel.find({ booking_id: participants.bookingId })
       .sort({ sent_at: 1, _id: 1 })
       .lean();
@@ -120,8 +136,8 @@ function createMessagingService(dependencies = {}) {
     }
 
     const participants = await resolveParticipants({ bookingId, userId, userRole });
-    if (!SENDABLE_BOOKING_STATUSES.has(participants.bookingStatus)) {
-      throw new AppError("Messaging is closed for this booking", 409, "MESSAGING_CLOSED");
+    if (participants.bookingStatus !== BOOKING_STATUSES.CONFIRMED) {
+      throw new AppError("Messaging is available after the booking is confirmed", 409, "MESSAGING_NOT_CONFIRMED");
     }
 
     if (replyToId) {
@@ -151,6 +167,10 @@ function createMessagingService(dependencies = {}) {
 
   async function markConversationRead({ userId, userRole, bookingId }) {
     const participants = await resolveParticipants({ bookingId, userId, userRole });
+    if (participants.bookingStatus !== BOOKING_STATUSES.CONFIRMED) {
+      throw new AppError("Read status is available only for confirmed bookings", 409, "MESSAGING_NOT_CONFIRMED");
+    }
+
     const result = await CommunicationModel.updateMany(
       {
         booking_id: participants.bookingId,
@@ -170,8 +190,8 @@ function createMessagingService(dependencies = {}) {
 
   async function setMessageReaction({ userId, userRole, bookingId, messageId, emoji }) {
     const participants = await resolveParticipants({ bookingId, userId, userRole });
-    if (!SENDABLE_BOOKING_STATUSES.has(participants.bookingStatus)) {
-      throw new AppError("Messaging is closed for this booking", 409, "MESSAGING_CLOSED");
+    if (participants.bookingStatus !== BOOKING_STATUSES.CONFIRMED) {
+      throw new AppError("Messaging is available after the booking is confirmed", 409, "MESSAGING_NOT_CONFIRMED");
     }
     if (emoji !== null && !MESSAGE_REACTIONS.includes(emoji)) {
       throw new AppError("Reaction is not supported", 400, "INVALID_REACTION");

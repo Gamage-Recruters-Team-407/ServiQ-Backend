@@ -66,6 +66,7 @@ app.use("/api/transactions", transactionRoutes);
 app.use("/api/providers", providerRoutes);
 app.use("/api/reviews", reviewRoutes);
 app.use("/api/publicproviders", publicProviderRoutes);
+app.use("/api/messages", require("./routes/messages.routes"));
 // dev 7
 app.use("/api", bookingRoutes);
 // dev 15

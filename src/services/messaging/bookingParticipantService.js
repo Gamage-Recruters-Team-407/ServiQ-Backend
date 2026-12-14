@@ -51,6 +51,8 @@ function createBookingParticipantResolver({
 
     return {
       bookingId: String(booking._id),
+      customerProfileId: String(booking.customer_id),
+      providerProfileId: String(booking.provider_id),
       bookingStatus: booking.booking_status,
       customerUserId,
       providerUserId,
