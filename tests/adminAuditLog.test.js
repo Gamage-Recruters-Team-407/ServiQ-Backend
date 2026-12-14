@@ -186,6 +186,23 @@ describe("Admin Audit Logs Compliance & Service", () => {
     assert.ok(searchCond, "Expected actor_id $in clause in search filter");
   });
 
+  it("excludes successful routine AI operations only from the significant view", () => {
+    const event_type = AUDIT_EVENT_TYPES.AI_OPERATIONAL;
+    const significant = buildAuditLogFilter({ event_type, classification: "significant" });
+    const aiExclusion = significant.$and.find((condition) => condition.$nor).$nor[1];
+    assert.deepEqual(aiExclusion, {
+      event_type,
+      action: { $in: ["AI_SEARCH_EXECUTED", "AI_RECOMMENDATIONS_FETCHED", "AI_ASSISTANT_REPLIED"] },
+      outcome: AUDIT_OUTCOMES.SUCCESS
+    });
+    assert.deepEqual(buildAuditLogFilter({ event_type, classification: "all" }), { event_type });
+
+    const action = "AI_SEARCH_EXECUTED";
+    assert.equal(classifyAuditEvent({ action, event_type, outcome: AUDIT_OUTCOMES.SUCCESS }).classification, "Routine AI Operation");
+    assert.equal(classifyAuditEvent({ action, event_type, outcome: AUDIT_OUTCOMES.FAILURE }).classification, "Significant Event");
+    assert.equal(classifyAuditEvent({ action: "AI_SEARCH_BLOCKED", event_type, outcome: AUDIT_OUTCOMES.DENIED }).classification, "Significant Event");
+  });
+
   it("returns classified audit trail with sanitized state, extracted reason, and Viewed description for GETs", async () => {
     const sampleRecords = [
       {

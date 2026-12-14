@@ -183,6 +183,7 @@ describe("Admin User & Provider Controls Service", () => {
 
   it("lists users with search filter and pagination", async () => {
     let capturedFilter = null;
+    const users = ["u1", "u2", "u3"].map((_id) => ({ _id, toJSON: () => ({ _id, full_name: "Customer" }) }));
     const mockUserModel = {
       find: (filter) => {
         capturedFilter = filter;
@@ -190,13 +191,13 @@ describe("Admin User & Provider Controls Service", () => {
           select: () => ({
             sort: () => ({
               skip: () => ({
-                limit: async () => [{ _id: "u1", email: "kamal@example.com" }]
+                limit: async () => users
               })
             })
           })
         };
       },
-      countDocuments: async () => 1
+      countDocuments: async () => users.length
     };
 
     const res = await listUsers(
@@ -207,11 +208,31 @@ describe("Admin User & Provider Controls Service", () => {
         page: 1,
         limit: 10
       },
-      { User: mockUserModel }
+      {
+        User: mockUserModel,
+        Customer: {
+          find: (filter) => {
+            assert.deepEqual(filter, { user_id: { $in: ["u1", "u2", "u3"] } });
+            return { select: () => ({ lean: async () => [
+              { _id: "customer-1", user_id: "u1" }, { _id: "customer-2", user_id: "u2" }
+            ] }) };
+          }
+        },
+        Booking: {
+          aggregate: async (pipeline) => {
+            assert.deepEqual(pipeline, [
+              { $match: { customer_id: { $in: ["customer-1", "customer-2"] } } },
+              { $group: { _id: "$customer_id", count: { $sum: 1 } } }
+            ]);
+            return [{ _id: "customer-1", count: 2 }];
+          }
+        }
+      }
     );
 
-    assert.equal(res.users.length, 1);
-    assert.equal(res.pagination.total, 1);
+    assert.deepEqual(res.users.map((user) => user.bookings_count), [2, 0, null]);
+    assert.equal(res.users[0].full_name, "Customer");
+    assert.equal(res.pagination.total, 3);
     assert.equal(res.pagination.totalPages, 1);
     assert.equal(capturedFilter.user_role, USER_ROLES.CUSTOMER);
     assert.equal(capturedFilter.account_status, USER_STATUSES.ACTIVE);
@@ -229,6 +250,27 @@ describe("Admin User & Provider Controls Service", () => {
       () => getUserDetails("65f1a2b3c4d5e6f7a8b9c0d1", { User: mockUserModel }),
       (err) => err.statusCode === 404
     );
+  });
+
+  it("returns the selected customer's booking total across statuses, including zero", async () => {
+    const user = { _id: "user-1", user_role: USER_ROLES.CUSTOMER };
+    const loadDetails = (profile) => getUserDetails(user._id, {
+      User: { findById: () => ({ select: async () => user }) },
+      Customer: { findOne: async (query) => {
+        assert.deepEqual(query, { user_id: user._id });
+        return profile;
+      } },
+      Booking: {
+        countDocuments: async (query) => {
+          assert.deepEqual(query, { customer_id: profile?._id });
+          return profile._id === "customer-1" ? 2 : 0;
+        }
+      }
+    });
+
+    assert.equal((await loadDetails({ _id: "customer-1" })).bookings_count, 2);
+    assert.equal((await loadDetails({ _id: "customer-without-bookings" })).bookings_count, 0);
+    assert.equal((await loadDetails(null)).bookings_count, null);
   });
 
   it("prevents an admin from suspending their own account", async () => {

@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const { COMMUNICATION_STATUSES } = require("../constants/enums");
+const { MESSAGE_REACTIONS } = require("../constants/messageReactions");
 
 const communicationSchema = new mongoose.Schema(
   {
@@ -32,6 +33,25 @@ const communicationSchema = new mongoose.Schema(
       required: true,
       trim: true
     },
+    reply_to_id: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Communication",
+      default: null
+    },
+    reactions: [
+      {
+        user_id: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "User",
+          required: true
+        },
+        emoji: {
+          type: String,
+          enum: MESSAGE_REACTIONS,
+          required: true
+        }
+      }
+    ],
     communication_status: {
       type: String,
       enum: Object.values(COMMUNICATION_STATUSES),
@@ -63,4 +83,5 @@ const communicationSchema = new mongoose.Schema(
 
 communicationSchema.index({ sender_id: 1, recipient_id: 1, sent_at: -1 });
 
-module.exports = mongoose.model("Communication", communicationSchema);
+const Communication = mongoose.model("Communication", communicationSchema);
+module.exports = Communication;

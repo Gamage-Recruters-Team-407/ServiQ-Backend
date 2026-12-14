@@ -1,15 +1,18 @@
 const mongoose = require("mongoose");
 const User = require("../models/User");
 const Provider = require("../models/Provider");
+const ServiceCategory = require("../models/ServiceCategory");
 const {
   USER_ROLES,
   PROVIDER_TYPES,
   PROVIDER_VERIFICATION_STATUSES,
-  PROVIDER_ACCOUNT_STATUSES
+  PROVIDER_ACCOUNT_STATUSES,
+  CATEGORY_STATUSES
 } = require("../constants/enums");
 const { AppError } = require("../utils/authUtils");
 
 const NOT_SUBMITTED = "Not Submitted"; // derived label, not stored
+const ACTIVE_CATEGORY = (CATEGORY_STATUSES && CATEGORY_STATUSES.ACTIVE) || "Active";
 
 function validationError(errors) {
   const err = new AppError(errors[0].message, 400, "VALIDATION_ERROR");
@@ -24,8 +27,8 @@ function verificationLabel(p) {
     : p.verification_status;
 }
 
-// Dev4's categories are not ready yet. Set to true when the category list is available.
-const REQUIRE_SERVICE_CATEGORY = false;
+// Providers must pick at least one Active service category (Dev4's servicecategories collection).
+const REQUIRE_SERVICE_CATEGORY = true;
 
 function isProfileComplete(p) {
   const bi = p.business_information || {};
@@ -46,7 +49,7 @@ const isEligible = (p) =>
   p.verification_status === PROVIDER_VERIFICATION_STATUSES.VERIFIED;
 
 // Provider sees everything about their own profile
-function toOwnView(p, user) {
+function toOwnView(p, user, categories = []) {
   const bi = p.business_information || {};
   const exp = p.experience || {};
   const ca = p.coverage_area || {};
@@ -67,6 +70,7 @@ function toOwnView(p, user) {
     district: (ca.regions || [])[0] || null,
     area: (ca.areas || [])[0] || null,
     service_category_ids: (p.service_category_ids || []).map(String),
+    service_categories: categories.map((c) => ({ id: String(c._id), name: c.name })),
     profile_completed: isProfileComplete(p),
     account_status: p.account_status,
     verification_status: verificationLabel(p),
@@ -77,7 +81,7 @@ function toOwnView(p, user) {
 }
 
 // Customers see only approved information (no phone, email, registration number, documents, status details)
-function toPublicView(p, user) {
+function toPublicView(p, user, categories = []) {
   const bi = p.business_information || {};
   const exp = p.experience || {};
   const ca = p.coverage_area || {};
@@ -93,18 +97,32 @@ function toPublicView(p, user) {
     district: (ca.regions || [])[0] || null,
     areas: ca.areas || [],
     service_category_ids: (p.service_category_ids || []).map(String),
+    service_categories: categories.map((c) => ({ id: String(c._id), name: c.name })),
     verified: p.verification_status === PROVIDER_VERIFICATION_STATUSES.VERIFIED,
     rating_average: p.rating_average,
     rating_count: p.rating_count
   };
 }
 
-function createProviderService({ UserModel = User, ProviderModel = Provider } = {}) {
+function createProviderService({ UserModel = User, ProviderModel = Provider, ServiceCategoryModel = ServiceCategory } = {}) {
   // authService creates the Provider at registration; this is a safety net for older accounts
   async function ensureProvider(userId) {
     let provider = await ProviderModel.findOne({ user_id: userId });
     if (!provider) provider = await ProviderModel.create({ user_id: userId, provider_type: PROVIDER_TYPES.INDIVIDUAL });
     return provider;
+  }
+
+  // Category names for the ids stored on a provider
+  async function categoriesFor(provider) {
+    const ids = provider.service_category_ids || [];
+    if (!ids.length) return [];
+    return ServiceCategoryModel.find({ _id: { $in: ids } }).select("name").lean();
+  }
+
+  // Active categories a provider can choose from
+  async function listServiceCategories() {
+    const list = await ServiceCategoryModel.find({ status: ACTIVE_CATEGORY }).sort({ name: 1 }).select("name slug parent_category_id").lean();
+    return list.map((c) => ({ id: String(c._id), name: c.name, slug: c.slug || null, parent_category_id: c.parent_category_id ? String(c.parent_category_id) : null }));
   }
 
   async function loadUser(userId) {
@@ -116,7 +134,7 @@ function createProviderService({ UserModel = User, ProviderModel = Provider } = 
   async function getMyProfile(userId) {
     const user = await loadUser(userId);
     const provider = await ensureProvider(userId);
-    return toOwnView(provider, user);
+    return toOwnView(provider, user, await categoriesFor(provider));
   }
 
   async function updateMyProfile(userId, data) {
@@ -132,7 +150,15 @@ function createProviderService({ UserModel = User, ProviderModel = Provider } = 
     if (data.city !== undefined) provider.coverage_area.cities = [data.city];
     if (data.district !== undefined) provider.coverage_area.regions = [data.district];
     if (data.area !== undefined) provider.coverage_area.areas = [data.area];
-    if (data.service_category_ids !== undefined) provider.service_category_ids = data.service_category_ids;
+    if (data.service_category_ids !== undefined) {
+      const ids = [...new Set(data.service_category_ids.map(String))];
+      if (ids.length) {
+        const found = await ServiceCategoryModel.countDocuments({ _id: { $in: ids }, status: ACTIVE_CATEGORY });
+        if (found !== ids.length)
+          throw validationError([{ field: "service_category_ids", message: "One or more selected categories are not available." }]);
+      }
+      provider.service_category_ids = ids;
+    }
 
     if (provider.provider_type === PROVIDER_TYPES.BUSINESS) {
       const bi = provider.business_information;
@@ -153,7 +179,7 @@ function createProviderService({ UserModel = User, ProviderModel = Provider } = 
 
     provider.profile_completed = isProfileComplete(provider);
     await provider.save(); // status fields are never touched here
-    return toOwnView(provider, user);
+    return toOwnView(provider, user, await categoriesFor(provider));
   }
 
   async function updateProfileImage(userId, imageUrl) {
@@ -177,7 +203,7 @@ function createProviderService({ UserModel = User, ProviderModel = Provider } = 
       throw new AppError("Provider not found", 404, "PROVIDER_NOT_FOUND");
     }
     const user = await UserModel.findById(provider.user_id);
-    return toPublicView(provider, user);
+    return toPublicView(provider, user, await categoriesFor(provider));
   }
 
   // For other modules (Dev4, 5, 6, 7, 8)
@@ -185,8 +211,17 @@ function createProviderService({ UserModel = User, ProviderModel = Provider } = 
     return isEligible(await getProviderById(providerId));
   }
 
-  return { getMyProfile, updateMyProfile, updateProfileImage, getPublicProfile, getProviderById, isProviderEligible };
+
+  return {
+    getMyProfile,
+    updateMyProfile,
+    updateProfileImage,
+    getPublicProfile,
+    getProviderById,
+    isProviderEligible,
+    listServiceCategories
+  };
 }
 
 const providerService = createProviderService();
-module.exports = { createProviderService, providerService, toOwnView, toPublicView, isProfileComplete, isEligible,verificationLabel };
+module.exports = { createProviderService, providerService, toOwnView, toPublicView, isProfileComplete, isEligible, verificationLabel };

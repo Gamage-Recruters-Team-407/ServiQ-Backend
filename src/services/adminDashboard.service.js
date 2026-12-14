@@ -3,7 +3,7 @@ const Provider = require("../models/Provider");
 const Service = require("../models/Service");
 const ServiceCategory = require("../models/ServiceCategory");
 const bookingService = require("./bookingService");
-const Payment = require("../models/Payment");
+const { countTransactionsNeedingAttention } = require("./adminPaymentMonitoring.service");
 const Payout = require("../models/Payout");
 const Dispute = require("../models/Dispute");
 const AuditLog = require("../models/AuditLog");
@@ -15,7 +15,6 @@ const {
   SERVICE_STATUSES,
   CATEGORY_STATUSES,
   BOOKING_STATUSES,
-  PAYMENT_STATUSES,
   PAYOUT_STATUSES,
   DISPUTE_STATUSES,
   AUDIT_EVENT_TYPES
@@ -187,7 +186,7 @@ function getDefaultDeps(deps = {}) {
     Service: deps.Service || Service,
     ServiceCategory: deps.ServiceCategory || ServiceCategory,
     listBookings: deps.listBookings || bookingService.listBookings,
-    Payment: deps.Payment || Payment,
+    countPaymentAttention: deps.countPaymentAttention || countTransactionsNeedingAttention,
     Payout: deps.Payout || Payout,
     Dispute: deps.Dispute || Dispute,
     AuditLog: deps.AuditLog || AuditLog
@@ -244,8 +243,13 @@ async function summarizeBookings(listBookings, actor, period) {
         trend.set(bucket, (trend.get(bucket) ?? 0) + 1);
       }
       if (recentBookings.length < 5) {
-        const { id, booking_reference, booking_status, customer_id, service_id, total_amount, currency } = booking;
-        recentBookings.push({ id, booking_reference, booking_status, customer_id, service_id, total_amount, currency });
+        const { id, booking_reference, booking_status, customer_id, service_id, requested_at, total_amount, currency } = booking;
+        recentBookings.push({
+          id, booking_reference, booking_status, customer_id, service_id, requested_at, total_amount, currency,
+          customer_name: booking.customer?.name ?? booking.customer_name ?? null,
+          service_name: booking.service?.name ?? booking.service_name ?? null,
+          provider_name: booking.provider?.name ?? booking.provider_name ?? null
+        });
       }
     }
   }
@@ -277,7 +281,7 @@ async function getDashboardSummary(deps, { period = "all", now = new Date(), act
     Service: ServiceModel,
     ServiceCategory: CategoryModel,
     listBookings,
-    Payment: PaymentModel,
+    countPaymentAttention,
     Payout: PayoutModel,
     Dispute: DisputeModel,
     AuditLog: AuditModel
@@ -289,6 +293,8 @@ async function getDashboardSummary(deps, { period = "all", now = new Date(), act
     activeProviders,
     suspendedUsers,
     pendingProviderVerifications,
+    providersNotSubmitted,
+    providersUnderReviewWithoutDocuments,
     activeServices,
     inactiveServices,
     activeCategories,
@@ -311,15 +317,19 @@ async function getDashboardSummary(deps, { period = "all", now = new Date(), act
         ]
       }
     }),
+    ProviderModel.countDocuments({
+      verification_status: PROVIDER_VERIFICATION_STATUSES.PENDING,
+      "verification_documents.0": { $exists: false }
+    }),
+    ProviderModel.countDocuments({
+      verification_status: PROVIDER_VERIFICATION_STATUSES.UNDER_REVIEW,
+      "verification_documents.0": { $exists: false }
+    }),
     ServiceModel.countDocuments({ status: SERVICE_STATUSES.ACTIVE }),
     ServiceModel.countDocuments({ status: { $ne: SERVICE_STATUSES.ACTIVE } }),
     CategoryModel.countDocuments({ status: CATEGORY_STATUSES.ACTIVE }),
     summarizeBookings(listBookings, actor, reportingPeriod),
-    PaymentModel.countDocuments({
-      payment_status: {
-        $in: [PAYMENT_STATUSES.FAILED, PAYMENT_STATUSES.PENDING]
-      }
-    }),
+    countPaymentAttention(),
     PayoutModel.countDocuments({
       payout_status: {
         $in: [
@@ -367,6 +377,10 @@ async function getDashboardSummary(deps, { period = "all", now = new Date(), act
       activeCategories
     },
     period: reportingPeriod,
+    providerVerification: {
+      notSubmitted: providersNotSubmitted,
+      underReviewWithoutDocuments: providersUnderReviewWithoutDocuments
+    },
     ...bookingSummary,
     actionRequired: {
       pendingProviderVerifications,

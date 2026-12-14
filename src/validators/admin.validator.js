@@ -6,10 +6,13 @@ const {
   PROVIDER_ACCOUNT_STATUSES,
   SERVICE_STATUSES,
   CATEGORY_STATUSES,
+  PAYOUT_STATUSES,
+  EARNINGS_STATUSES,
   AUDIT_EVENT_TYPES,
   AUDIT_OUTCOMES
 } = require("../constants/enums");
 const AppError = require("../utils/AppError");
+const { TRANSACTION_STATUSES } = require("../services/adminPaymentMonitoring.service");
 
 const objectIdRegex = /^[0-9a-fA-F]{24}$/;
 
@@ -51,6 +54,35 @@ const reviewProviderVerificationSchema = z.object({
     .min(3, "Reason must be at least 3 characters")
     .max(500, "Reason must be at most 500 characters")
 });
+
+const listPaymentTransactionsQuerySchema = z.object({
+  search: z.string().trim().max(100).optional(),
+  status: z.enum(TRANSACTION_STATUSES).optional(),
+  from: z.iso.date().optional(),
+  to: z.iso.date().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(20)
+}).refine(({ from, to }) => !from || !to || from <= to, {
+  message: "End date must be on or after the start date",
+  path: ["to"]
+});
+
+function providerFinanceQuerySchema(statuses) {
+  return z.object({
+    providerId: objectIdSchema.optional(),
+    status: z.enum(Object.values(statuses)).optional(),
+    from: z.iso.date().optional(),
+    to: z.iso.date().optional(),
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(50).default(20)
+  }).refine(({ from, to }) => !from || !to || from <= to, {
+    message: "End date must be on or after the start date",
+    path: ["to"]
+  });
+}
+
+const listPayoutsQuerySchema = providerFinanceQuerySchema(PAYOUT_STATUSES);
+const listEarningsQuerySchema = providerFinanceQuerySchema(EARNINGS_STATUSES);
 
 const listAuditLogsQuerySchema = z.object({
   search: z.string().trim().max(100).optional(),
@@ -137,6 +169,9 @@ module.exports = {
   listUsersQuerySchema,
   updateUserStatusSchema,
   reviewProviderVerificationSchema,
+  listPaymentTransactionsQuerySchema,
+  listPayoutsQuerySchema,
+  listEarningsQuerySchema,
   listAuditLogsQuerySchema,
   listServicesQuerySchema,
   updateServiceStatusSchema,

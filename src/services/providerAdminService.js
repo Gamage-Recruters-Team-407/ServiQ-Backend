@@ -4,6 +4,7 @@ const mongoose = require("mongoose");
 const User = require("../models/User");
 const Provider = require("../models/Provider");
 const AuditLog = require("../models/AuditLog");
+const ServiceCategory = require("../models/ServiceCategory");
 const {
   PROVIDER_TYPES,
   PROVIDER_VERIFICATION_STATUSES: V,
@@ -65,6 +66,7 @@ function createProviderAdminService({
   UserModel = User,
   ProviderModel = Provider,
   AuditLogModel = AuditLog,
+  ServiceCategoryModel = ServiceCategory,
   runInTransaction = defaultRunInTransaction
 } = {}) {
   const withSession = (query, session) => (session ? query.session(session) : query);
@@ -82,16 +84,27 @@ function createProviderAdminService({
     return user;
   }
 
+  // id -> { id, name } for the given category ids (one query)
+  async function categoryNames(ids) {
+    const unique = [...new Set(ids.map(String))];
+    if (!unique.length) return new Map();
+    const rows = await ServiceCategoryModel.find({ _id: { $in: unique } }).select("name").lean();
+    return new Map(rows.map((c) => [String(c._id), { id: String(c._id), name: c.name }]));
+  }
+  const namesFor = (ids, map) => (ids || []).map((id) => map.get(String(id))).filter(Boolean);
+
   async function toDetailView(provider) {
     const user = await UserModel.findById(provider.user_id);
+    const catMap = await categoryNames(provider.service_category_ids || []);
     return {
-      ...toOwnView(provider, user),
+      ...toOwnView(provider, user, namesFor(provider.service_category_ids, catMap).map((c) => ({ _id: c.id, name: c.name }))),
       user_account_status: user?.account_status || null,
       documents: (provider.verification_documents || []).map((d) => ({
         id: String(d._id),
         document_type: d.document_type,
         label: labelFor(d.document_type),
-        uploaded_at: d.uploaded_at
+        uploaded_at: d.uploaded_at,
+        review_status: d.review_status || "Pending"
       })),
       status_history: (provider.status_history || [])
         .map((h) => ({ type: h.type, from: h.from, to: h.to, reason: h.reason || null, by_name: h.by_name || null, at: h.at }))
@@ -107,6 +120,14 @@ function createProviderAdminService({
     if (Object.values(PROVIDER_TYPES).includes(query.type)) filter.provider_type = query.type;
     if (Object.values(S).includes(query.status)) filter.account_status = query.status;
     Object.assign(filter, verificationFilter(query.verification) || {});
+
+    // ?category=<ServiceCategory _id>  (server-side, so total / total_pages follow the filter)
+    const category = typeof query.category === "string" ? query.category.trim() : "";
+    if (category) {
+      if (!mongoose.isValidObjectId(category))
+        throw validationError([{ field: "category", message: "Invalid category id." }]);
+      filter.service_category_ids = new mongoose.Types.ObjectId(category);
+    }
 
     const term = typeof query.search === "string" ? query.search.trim() : "";
     if (term) {
@@ -132,6 +153,7 @@ function createProviderAdminService({
       .select("first_name last_name email profile_image")
       .lean();
     const byId = new Map(users.map((u) => [String(u._id), u]));
+    const catMap = await categoryNames(providers.flatMap((p) => p.service_category_ids || []));
 
     const items = providers.map((p) => {
       const u = byId.get(String(p.user_id)) || {};
@@ -143,6 +165,7 @@ function createProviderAdminService({
         profile_image: u.profile_image || null,
         city: (p.coverage_area?.cities || [])[0] || null,
         provider_type: p.provider_type,
+        service_categories: namesFor(p.service_category_ids, catMap),
         rating_average: p.rating_average,
         verification_status: verificationLabel(p),
         account_status: p.account_status
@@ -170,7 +193,7 @@ function createProviderAdminService({
   }
 
   // Provider status, linked User status, provider history and the AuditLog row are written in ONE transaction.
-  async function reviewVerification(admin, providerId, { action, reason }) {
+  async function reviewVerification(admin, providerId, { action, reason, invalid_document_ids: invalidIds = [] }) {
     let provider;
     let activation = { activated: false, reason: null };
 
@@ -183,6 +206,10 @@ function createProviderAdminService({
       if (!reviewable) throw new AppError("There is no pending verification to review.", 409, "NOT_REVIEWABLE");
       if (action === "reject" && !(reason && reason.trim()))
         throw validationError([{ field: "reason", message: "Enter a reason for rejecting." }]);
+      const docIds = new Set(provider.verification_documents.map((d) => String(d._id)));
+      const unknown = (invalidIds || []).filter((id) => !docIds.has(String(id)));
+      if (unknown.length)
+        throw validationError([{ field: "invalid_document_ids", message: "One or more documents do not belong to this provider." }]);
 
       const before = snapshot(provider, user);
       const fromLabel = verificationLabel(provider);
@@ -194,10 +221,20 @@ function createProviderAdminService({
       if (action === "approve") {
         provider.verification_status = V.VERIFIED;
         provider.verification_rejection_reason = undefined;
-        provider.verification_documents.forEach((d) => { d.verified_at = now; d.verified_by = admin._id; });
+        provider.verification_documents.forEach((d) => { d.verified_at = now; d.verified_by = admin._id; d.review_status = "Valid"; });
       } else {
         provider.verification_status = V.REJECTED;
         provider.verification_rejection_reason = reason.trim();
+        // With a list: listed documents are Invalid, the rest are accepted (kept on re-submit).
+        // Without a list: every document is Invalid, so the provider uploads all of them again.
+        const invalid = new Set((invalidIds || []).map(String));
+        const all = invalid.size === 0;
+        provider.verification_documents.forEach((d) => {
+          const bad = all || invalid.has(String(d._id));
+          d.review_status = bad ? "Invalid" : "Valid";
+          d.verified_at = bad ? null : now;
+          d.verified_by = bad ? null : admin._id;
+        });
       }
       provider.verification_reviewed_by = admin._id;
       provider.verification_reviewed_at = now;
@@ -243,7 +280,7 @@ function createProviderAdminService({
     return { ...(await toDetailView(provider)), activation };
   }
 
-  async function changeStatus(admin, providerId, { status, reason }) {
+  async function changeStatus(admin, providerId, { status, reason, notes }) {
     let provider;
 
     await runInTransaction(async (session) => {
@@ -284,7 +321,8 @@ function createProviderAdminService({
             result: "Status changed",
             previous: before,
             new: { ...before, account_status: status, user_account_status: userStatus },
-            reason: reason ? reason.trim() : undefined
+            reason: reason ? reason.trim() : undefined,
+            notes: notes ? notes.trim() : undefined
           }
         },
         session
