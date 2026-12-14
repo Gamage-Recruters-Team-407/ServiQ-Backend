@@ -113,7 +113,8 @@ function createReviewEligibility({
 
     // 4. CHECK BOOKING OWNERSHIP
 
-    const booking = await getBookingById(requestedBookingId);
+    const booking =
+      await getBookingById(requestedBookingId);
 
     if (
       !booking ||
@@ -148,7 +149,11 @@ function createReviewEligibility({
       );
     }
 
-    // 7. CHECK SERVICE COMPLETION - DEV 12
+    // 7. CHECK PROVIDER SERVICE COMPLETION
+    //
+    // Customer confirmation is NOT required.
+    // The customer becomes eligible when the
+    // provider completes the service.
 
     const completion =
       await getCompletionByBookingId(requestedBookingId);
@@ -158,8 +163,6 @@ function createReviewEligibility({
       toId(completion.booking_id) !== requestedBookingId ||
       completion.current_status !==
         SERVICE_COMPLETION_STATUSES.COMPLETED ||
-      completion.review_eligibility !== true ||
-      completion.completion_confirmation !== true ||
       (
         completion.customer_id != null &&
         toId(completion.customer_id) !== customerId
