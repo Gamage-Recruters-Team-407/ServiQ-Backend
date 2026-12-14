@@ -10,6 +10,7 @@ const PAYOUT_SUMMARY_STATUSES = [
   PAYOUT_STATUSES.PENDING,
   PAYOUT_STATUSES.AWAITING_APPROVAL,
   PAYOUT_STATUSES.PROCESSING,
+  PAYOUT_STATUSES.FAILED,
   PAYOUT_STATUSES.REQUIRES_REVIEW
 ];
 
@@ -107,13 +108,16 @@ async function payoutStatusCounts(query, report) {
 
 async function getFinanceRecord(kind, id) {
   const report = REPORTS[kind];
-  const fields = kind === "payouts" ? report.fields + " destination_ref failure_reason" : report.fields;
+  const fields = kind === "payouts" ? report.fields + " destination_ref failure_reason external_txn_ref" : report.fields;
   const record = await report.model.findById(id).select(fields).populate(providerDetails).lean();
   if (!record) throw new AppError("Record not found.", 404, "FINANCE_RECORD_NOT_FOUND");
   if (kind === "payouts") {
     const { destination_ref, failure_reason, ...details } = record;
     if (record.payout_status === PAYOUT_STATUSES.REJECTED) {
       details.rejection_reason = failure_reason || null;
+    }
+    if ([PAYOUT_STATUSES.FAILED, PAYOUT_STATUSES.REQUIRES_REVIEW].includes(record.payout_status)) {
+      details.failure_reason = failure_reason || null;
     }
     if (PAYOUT_REVIEW_ACTIONS.approve.from === record.payout_status || PAYOUT_REVIEW_ACTIONS.submit_for_approval.from === record.payout_status) {
       details.eligibility = await getPayoutEligibility({ ...details, provider_id: details.provider_id?.id, destination_ref }, Earnings);
