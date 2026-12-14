@@ -15,6 +15,15 @@ function createProviderRouter({ controller = providerController, authMiddleware 
   router.put("/me", authorizeRoles(USER_ROLES.PROVIDER), validateBody(updateProviderProfileSchema), controller.updateMyProfile);
   router.post("/me/photo", authorizeRoles(USER_ROLES.PROVIDER), uploadProfileImage, controller.uploadPhoto);
 
+  // Keep the comparison route before "/:id" so "compare" is not read as a provider ID.
+  if (typeof controller.compareProviders === "function") {
+    router.get(
+      "/compare",
+      authorizeRoles(USER_ROLES.CUSTOMER, USER_ROLES.PROVIDER, USER_ROLES.ADMIN),
+      controller.compareProviders
+    );
+  }
+
   // Public provider profile (customers see Active + Verified only; admin sees any)
   router.get("/:id", authorizeRoles(USER_ROLES.CUSTOMER, USER_ROLES.PROVIDER, USER_ROLES.ADMIN), controller.getPublicProfile);
 
