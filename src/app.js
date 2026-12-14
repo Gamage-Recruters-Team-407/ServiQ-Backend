@@ -15,6 +15,10 @@ const adminRoutes = require("./routes/admin.routes");
 const serviceProgressRoutes = require("./routes/serviceProgressRoutes");
 const transactionRoutes = require("./routes/transactionRoutes");
 const providerRoutes = require("./routes/providerRoutes");
+// dev 4
+const categoryRoutes = require("./routes/categoryRoutes");
+const serviceRoutes = require("./routes/serviceRoutes");
+// dev 7
 const publicProviderRoutes = require("./routes/publicProviderRoutes");
 const discoveryRoutes = require("./routes/discoveryRoutes");
 // dev 7
@@ -64,8 +68,13 @@ app.use("/api/service-progress", serviceProgressRoutes);
 app.use("/api/admin", aiRoutes.adminAIRouter);
 
 app.use("/api/transactions", transactionRoutes);
+// dev 4
+app.use("/api/categories", categoryRoutes);
+app.use("/api/service-categories", categoryRoutes);
+app.use("/api/services", serviceRoutes);
 app.use("/api", discoveryRoutes);
 app.use("/api/providers", providerRoutes);
+//dev 7
 app.use("/api/reviews", reviewRoutes);
 app.use("/api/publicproviders", publicProviderRoutes);
 

@@ -6,7 +6,18 @@ const serviceSchema = new mongoose.Schema(
     provider_id: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Provider",
-      required: true,
+      default: null,
+      index: true
+    },
+    catalog_service_id: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Service",
+      default: null,
+      index: true
+    },
+    is_catalog_template: {
+      type: Boolean,
+      default: false,
       index: true
     },
     category_id: {
