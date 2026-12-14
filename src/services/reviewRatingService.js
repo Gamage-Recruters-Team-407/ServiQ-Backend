@@ -31,6 +31,10 @@ function createReviewRatingService({
   ReviewModel = Review,
   ProviderModel = Provider
 } = {}) {
+  // =====================================
+  // GET PROVIDER RATING SUMMARY
+  // =====================================
+
   async function getProviderRatingSummary(providerId) {
     const id = checkId(providerId);
 
@@ -39,7 +43,8 @@ function createReviewRatingService({
         $match: {
           provider_id: new mongoose.Types.ObjectId(id),
           review_status: REVIEW_STATUSES.PUBLISHED,
-          moderation_status: REVIEW_MODERATION_STATUSES.APPROVED
+          moderation_status:
+            REVIEW_MODERATION_STATUSES.APPROVED
         }
       },
       {
@@ -58,7 +63,10 @@ function createReviewRatingService({
     };
   }
 
-  // Keep Provider rating fields updated after moderation.
+  // =====================================
+  // REFRESH PROVIDER RATING
+  // =====================================
+
   async function refreshProviderRating(providerId) {
     const summary = await getProviderRatingSummary(
       String(providerId)

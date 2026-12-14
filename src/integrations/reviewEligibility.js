@@ -7,6 +7,10 @@ const {
 
 const OBJECT_ID_PATTERN = /^[0-9a-f]{24}$/i;
 
+// =====================================
+// CUSTOM ERROR CLASS
+// =====================================
+
 class ReviewEligibilityError extends Error {
   constructor(message, status = 403) {
     super(message);
@@ -14,6 +18,10 @@ class ReviewEligibilityError extends Error {
     this.status = status;
   }
 }
+
+// =====================================
+// OBJECT ID HELPER
+// =====================================
 
 function toId(value) {
   if (value == null) return null;
@@ -29,6 +37,10 @@ function toId(value) {
     ? id.toLowerCase()
     : null;
 }
+
+// =====================================
+// REVIEW ELIGIBILITY FACTORY
+// =====================================
 
 function createReviewEligibility({
   getCustomerByUserId,
@@ -53,12 +65,18 @@ function createReviewEligibility({
     );
   }
 
+  // =====================================
+  // CHECK CUSTOMER REVIEW ELIGIBILITY
+  // =====================================
+
   return async function checkReviewEligibility({
     userId,
     bookingId
   } = {}) {
     const authenticatedUserId = toId(userId);
     const requestedBookingId = toId(bookingId);
+
+    // 1. VALIDATE USER ID
 
     if (!authenticatedUserId) {
       throw new ReviewEligibilityError(
@@ -67,12 +85,16 @@ function createReviewEligibility({
       );
     }
 
+    // 2. VALIDATE BOOKING ID
+
     if (!requestedBookingId) {
       throw new ReviewEligibilityError(
         "Invalid booking ID",
         400
       );
     }
+
+    // 3. CHECK CUSTOMER
 
     const customer =
       await getCustomerByUserId(authenticatedUserId);
@@ -89,6 +111,8 @@ function createReviewEligibility({
       );
     }
 
+    // 4. CHECK BOOKING OWNERSHIP
+
     const booking = await getBookingById(requestedBookingId);
 
     if (
@@ -101,6 +125,8 @@ function createReviewEligibility({
       );
     }
 
+    // 5. VALIDATE PROVIDER AND SERVICE
+
     const providerId = toId(booking.provider_id);
     const serviceId = toId(booking.service_id);
 
@@ -111,6 +137,8 @@ function createReviewEligibility({
       );
     }
 
+    // 6. CHECK BOOKING STATUS
+
     if (
       booking.booking_status !== BOOKING_STATUSES.COMPLETED
     ) {
@@ -119,6 +147,8 @@ function createReviewEligibility({
         403
       );
     }
+
+    // 7. CHECK SERVICE COMPLETION - DEV 12
 
     const completion =
       await getCompletionByBookingId(requestedBookingId);
@@ -129,6 +159,7 @@ function createReviewEligibility({
       completion.current_status !==
         SERVICE_COMPLETION_STATUSES.COMPLETED ||
       completion.review_eligibility !== true ||
+      completion.completion_confirmation !== true ||
       (
         completion.customer_id != null &&
         toId(completion.customer_id) !== customerId
@@ -144,6 +175,8 @@ function createReviewEligibility({
       );
     }
 
+    // 8. PREVENT DUPLICATE REVIEWS
+
     const existingReview =
       await getReviewByBookingId(requestedBookingId);
 
@@ -154,6 +187,8 @@ function createReviewEligibility({
       );
     }
 
+    // 9. RETURN VERIFIED BOOKING DETAILS
+
     return {
       bookingId: requestedBookingId,
       customerId,
@@ -162,6 +197,10 @@ function createReviewEligibility({
     };
   };
 }
+
+// =====================================
+// EXPORT
+// =====================================
 
 module.exports = {
   ReviewEligibilityError,
