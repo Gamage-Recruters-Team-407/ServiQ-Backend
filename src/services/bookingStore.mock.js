@@ -1,6 +1,6 @@
-// MOCK STORE: Bookings and status history are stored in memory (nothing is saved to MongoDB).
-// This file will later be replaced with an implementation that uses Booking / BookingStatusHistory (Mongoose).
-// Function names and field names will remain the same as those in the Booking model.
+// MOCK STORE: Bookings and status history are kept in memory (nothing is saved to MongoDB).
+// Do not delete: the booking unit tests use this file. Without it the tests fail.
+// The real server uses bookingStore.mongo.js. Both files have the same function names.
 const crypto = require("crypto");
 
 const newId = () => crypto.randomBytes(12).toString("hex");
