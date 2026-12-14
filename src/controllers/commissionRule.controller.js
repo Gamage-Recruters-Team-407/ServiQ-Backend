@@ -17,9 +17,17 @@ const createRule = async (req, res) => {
 };
 
 const listRules = async (req, res) => {
-  const pagination = getPagination(req.validatedQuery);
-  const { items, total } = await ruleService.listRules({ ...req.validatedQuery, ...pagination });
-  res.json({ success: true, data: items, meta: buildPageMeta(pagination, total) });
+  const pagination = getPagination(req.valid.query);
+  const { items, total } = await ruleService.listRules({
+    ...req.valid.query,
+    ...pagination
+  });
+
+  res.json({
+    success: true,
+    data: items,
+    meta: buildPageMeta(pagination, total)
+  });
 };
 
 const getRule = async (req, res) => {
