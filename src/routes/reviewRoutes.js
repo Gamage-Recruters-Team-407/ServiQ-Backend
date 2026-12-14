@@ -11,10 +11,18 @@ const { USER_ROLES } = require("../constants/enums");
 function createReviewRoutes(controller) {
   const router = express.Router();
 
+  // =====================================
+  // CUSTOMER AUTHORIZATION
+  // =====================================
+
   const customer = [
     authenticate,
     authorizeRoles(USER_ROLES.CUSTOMER)
   ];
+
+  // =====================================
+  // ADMIN AUTHORIZATION
+  // =====================================
 
   const admin = [
     authenticate,
@@ -26,6 +34,7 @@ function createReviewRoutes(controller) {
   // =====================================
 
   // Submit a new review
+
   router.post(
     "/",
     ...customer,
@@ -33,6 +42,7 @@ function createReviewRoutes(controller) {
   );
 
   // Get logged-in customer's reviews
+
   router.get(
     "/me",
     ...customer,
@@ -40,6 +50,7 @@ function createReviewRoutes(controller) {
   );
 
   // Update an existing review
+
   router.patch(
     "/:reviewId",
     ...customer,
@@ -51,13 +62,15 @@ function createReviewRoutes(controller) {
   // =====================================
 
   // Get reviews for admin moderation
+
   router.get(
     "/admin",
     ...admin,
     controller.getAdminReviews
   );
 
-  // Approve, reject, or hide a review
+  // Approve, reject or hide a review
+
   router.patch(
     "/admin/:reviewId/moderate",
     ...admin,
@@ -65,16 +78,33 @@ function createReviewRoutes(controller) {
   );
 
   // =====================================
+  // PROVIDER APIs
+  // =====================================
+
+  // Get logged-in provider's own
+  // published reviews with customer names.
+
+  router.get(
+    "/provider/me",
+    authenticate,
+    authorizeRoles(USER_ROLES.PROVIDER),
+    controller.getProviderOwnReviews
+  );
+
+  // =====================================
   // PUBLIC APIs
   // =====================================
 
   // Get provider rating summary
+
   router.get(
     "/providers/:providerId/summary",
     controller.getProviderRatingSummary
   );
 
-  // Get published provider reviews
+  // Get published provider reviews.
+  // Customer names remain anonymous.
+
   router.get(
     "/providers/:providerId",
     controller.getPublishedReviews
@@ -84,7 +114,8 @@ function createReviewRoutes(controller) {
   // CUSTOMER - GET SINGLE REVIEW
   // =====================================
 
-  // Keep parameter routes after fixed paths
+  // Keep parameter routes after fixed paths.
+
   router.get(
     "/:reviewId",
     ...customer,
@@ -93,6 +124,10 @@ function createReviewRoutes(controller) {
 
   return router;
 }
+
+// =====================================
+// EXPORTS
+// =====================================
 
 module.exports = {
   createReviewRoutes
