@@ -84,6 +84,7 @@ test("admin finance routes protect payout and earnings records and return report
     assert.equal(payload.pagination.total, 1);
     if (path === "payouts") {
       assert.equal(payload.statusCounts["Awaiting Approval"], 1);
+      assert.equal(payload.statusCounts.Failed, 1);
       assert.deepEqual(payoutSort, { created_at: 1, _id: 1 });
     } else {
       assert.deepEqual(payload.data[0].linked_payout, { id: recordId, reference: "P-1", status: "Pending" });
@@ -116,6 +117,19 @@ test("admin finance routes protect payout and earnings records and return report
   const { data } = await rejectedDetail.json();
   assert.equal(data.rejection_reason, payout.failure_reason);
   assert.equal(data.failure_reason, undefined);
+
+  payout.failure_reason = "Transfer destination rejected the payout";
+  payout.external_txn_ref = "TRANSFER-17";
+  for (const status of ["Failed", "Requires Review"]) {
+    payout.payout_status = status;
+    const detail = await get(`/payouts/${recordId}`, admin);
+    assert.equal(detail.status, 200);
+    const { data: investigation } = await detail.json();
+    assert.equal(investigation.failure_reason, payout.failure_reason);
+    assert.equal(investigation.external_txn_ref, payout.external_txn_ref);
+    assert.equal(investigation.rejection_reason, undefined);
+    assert.equal(investigation.destination_ref, undefined);
+  }
 });
 
 test("admin payout reviews validate eligibility and record one atomic decision", async (t) => {
