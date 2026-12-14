@@ -1,7 +1,8 @@
 const { providerService } = require("../services/providerService");
+const { providerCompareService } = require("../services/providerCompareService");
 const { AppError } = require("../utils/authUtils");
 
-function createProviderController(service = providerService) {
+function createProviderController(service = providerService, compareService = providerCompareService) {
   return {
         listCategories: async (req, res, next) => {
       try {
@@ -43,6 +44,25 @@ function createProviderController(service = providerService) {
       try {
         const data = await service.getPublicProfile(req.params.id, req.user);
         return res.status(200).json({ success: true, message: "Provider retrieved successfully.", data });
+      } catch (error) {
+        return next(error);
+      }
+    },
+
+    // Dev6: compare providers by ids (service / price / rating / experience / availability)
+    compareProviders: async (req, res, next) => {
+      try {
+        const ids = String(req.query.ids || "")
+          .split(",")
+          .map((id) => id.trim())
+          .filter(Boolean);
+
+        const data = await compareService.compareProviders(ids);
+        return res.status(200).json({
+          success: true,
+          message: "Providers compared successfully.",
+          data
+        });
       } catch (error) {
         return next(error);
       }

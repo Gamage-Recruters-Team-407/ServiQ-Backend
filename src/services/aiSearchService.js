@@ -26,11 +26,40 @@ const CATEGORY_KEYWORD_MAP = [
   { category: "Tutoring", keywords: ["tutor", "tutoring", "tuition", "math", "science", "english", "class"] }
 ];
 
+const CATEGORY_ALIAS_GROUPS = [
+  [
+    "AC & Appliance Repair",
+    "AC Repair",
+    "Air Conditioning",
+    "AC Servicing",
+    "Appliance Repair",
+    "Appliance Services"
+  ]
+];
+
 const STOP_WORDS = new Set([
   "i", "need", "a", "an", "the", "in", "at", "on", "for", "to", "with", "near",
   "under", "below", "less", "than", "max", "budget", "lkr", "rs", "please",
   "find", "me", "someone", "who", "can", "help", "fix", "service", "around"
 ]);
+
+function normalizeCategoryName(category) {
+  return String(category || "")
+    .toLowerCase()
+    .replace(/&/g, "and")
+    .replace(/[^\w\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function areCategoryAliases(categoryA, categoryB) {
+  const normalizedA = normalizeCategoryName(categoryA);
+  const normalizedB = normalizeCategoryName(categoryB);
+  return CATEGORY_ALIAS_GROUPS.some((group) => {
+    const aliases = group.map(normalizeCategoryName);
+    return aliases.includes(normalizedA) && aliases.includes(normalizedB);
+  });
+}
 
 /**
  * Deterministic local parser for natural language queries (fallback when external AI is unavailable).
@@ -176,6 +205,9 @@ function scoreProviderCandidate(candidate, intent = {}, config = getAIConfig()) 
     } else if (candidateCategory.includes(targetCategory) || targetCategory.includes(candidateCategory)) {
       categoryScore = 0.75;
       reasons.push(`Related to ${candidate.categoryName}`);
+    } else if (areCategoryAliases(candidate.categoryName, intent.category)) {
+      categoryScore = 1;
+      reasons.push(`Matches ${candidate.categoryName} category`);
     }
   } else if (!targetCategory) {
     categoryScore = 0.5;
@@ -288,8 +320,16 @@ function scoreProviderCandidate(candidate, intent = {}, config = getAIConfig()) 
 /**
  * Filters eligible providers, scores them against parsed intent, and returns top ranked matches.
  */
-function rankProviderCandidates(candidates = [], intent = {}, { limit, config = getAIConfig() } = {}) {
+function rankProviderCandidates(
+  candidates = [],
+  intent = {},
+  { limit, sortBy = "match", config = getAIConfig() } = {}
+) {
   const maxItems = Math.min(config.maxRecommendations, Math.max(1, limit || config.maxRecommendations));
+  const hasCategoryIntent = Boolean(String(intent.category || "").trim());
+  const hasLocationIntent = Boolean(String(intent.location || "").trim());
+  const maxBudget = Number(intent.maxBudget);
+  const hasBudgetIntent = Number.isFinite(maxBudget) && maxBudget > 0;
 
   const eligible = candidates.filter((candidate) => {
     if (
@@ -309,15 +349,33 @@ function rankProviderCandidates(candidates = [], intent = {}, { limit, config = 
       scoreBreakdown: scoring.breakdown,
       recommendationReasons: scoring.reasons
     };
+  }).filter((candidate) => {
+    const candidatePrice = Number(candidate.priceAmount);
+
+    return (
+      (!hasCategoryIntent || candidate.scoreBreakdown.categoryScore > 0) &&
+      (!hasLocationIntent || candidate.scoreBreakdown.proximityScore > 0) &&
+      (!hasBudgetIntent ||
+        (Number.isFinite(candidatePrice) && candidatePrice <= maxBudget))
+    );
   });
 
-  scored.sort((a, b) => {
-    if (b.matchScore !== a.matchScore) return b.matchScore - a.matchScore;
-    if ((b.ratingAverage || 0) !== (a.ratingAverage || 0)) {
-      return (b.ratingAverage || 0) - (a.ratingAverage || 0);
-    }
-    return (b.ratingCount || 0) - (a.ratingCount || 0);
-  });
+  if (sortBy === "rating") {
+    scored.sort((a, b) => {
+      if ((b.ratingAverage || 0) !== (a.ratingAverage || 0)) {
+        return (b.ratingAverage || 0) - (a.ratingAverage || 0);
+      }
+      return (b.ratingCount || 0) - (a.ratingCount || 0);
+    });
+  } else {
+    scored.sort((a, b) => {
+      if (b.matchScore !== a.matchScore) return b.matchScore - a.matchScore;
+      if ((b.ratingAverage || 0) !== (a.ratingAverage || 0)) {
+        return (b.ratingAverage || 0) - (a.ratingAverage || 0);
+      }
+      return (b.ratingCount || 0) - (a.ratingCount || 0);
+    });
+  }
 
   return scored.slice(0, maxItems);
 }

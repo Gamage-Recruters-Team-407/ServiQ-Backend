@@ -213,18 +213,25 @@ function createAIAssistantService({
       suggestedProviders = formatSuggestedProviders(ranked);
     }
 
-    const aiResult = await client.generateText({
-      systemPrompt: buildAssistantSystemPrompt(),
-      userPrompt: message,
-      history,
-      fallbackFn: () =>
-        buildDeterministicReply({
-          mergedIntent,
-          matchedFaq,
-          clarification,
-          suggestedProviders
-        })
+    const deterministicReply = buildDeterministicReply({
+      mergedIntent,
+      matchedFaq,
+      clarification,
+      suggestedProviders
     });
+    let reply = deterministicReply;
+    let source = mergedIntent.source;
+
+    if (!mergedIntent.category && !matchedFaq) {
+      const aiResult = await client.generateText({
+        systemPrompt: buildAssistantSystemPrompt(),
+        userPrompt: message,
+        history,
+        fallbackFn: () => deterministicReply
+      });
+      reply = aiResult.text;
+      source = aiResult.source;
+    }
 
     const quickActions = matchedFaq
       ? matchedFaq.quickActions
@@ -238,8 +245,8 @@ function createAIAssistantService({
         : [{ label: "Browse All Services", href: "/services" }];
 
     return {
-      reply: aiResult.text,
-      source: aiResult.source,
+      reply,
+      source,
       sessionId,
       needsClarification: clarification.needsClarification,
       missingFields: clarification.missingFields,

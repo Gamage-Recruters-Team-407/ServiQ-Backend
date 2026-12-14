@@ -211,7 +211,16 @@ function createProviderService({ UserModel = User, ProviderModel = Provider, Ser
     return isEligible(await getProviderById(providerId));
   }
 
-  return { getMyProfile, updateMyProfile, updateProfileImage, getPublicProfile, getProviderById, isProviderEligible, listServiceCategories };
+
+  return {
+    getMyProfile,
+    updateMyProfile,
+    updateProfileImage,
+    getPublicProfile,
+    getProviderById,
+    isProviderEligible,
+    listServiceCategories
+  };
 }
 
 const providerService = createProviderService();

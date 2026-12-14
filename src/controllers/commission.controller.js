@@ -20,21 +20,37 @@ const calculate = async (req, res) => {
 };
 
 const listAll = async (req, res) => {
-  const pagination = getPagination(req.validatedQuery);
-  const { items, total } = await commissionService.listCommissions(req.validatedQuery, pagination);
-  res.json({ success: true, data: items, meta: buildPageMeta(pagination, total) });
+  const query = req.valid.query;
+  const pagination = getPagination(query);
+  const { items, total } = await commissionService.listCommissions(
+    query,
+    pagination
+  );
+
+  res.json({
+    success: true,
+    data: items,
+    meta: buildPageMeta(pagination, total)
+  });
 };
 
 // Providers only ever see their own commissions: provider_id is forced from the login.
 const listMine = async (req, res) => {
-  const pagination = getPagination(req.validatedQuery);
+  const query = req.valid.query;
+  const pagination = getPagination(query);
+
   const { items, total } = await commissionService.listCommissions(
-    { ...req.validatedQuery, provider_id: String(req.provider._id) },
+    { ...query, provider_id: String(req.provider._id) },
     pagination
   );
-  res.json({ success: true, data: items, meta: buildPageMeta(pagination, total) });
-};
 
+  res.json({
+    success: true,
+    data: items,
+    meta: buildPageMeta(pagination, total)
+  });
+};
+  
 const getOne = async (req, res) => {
   const commission = await commissionService.getCommissionDetails(req.params.id);
 
@@ -92,7 +108,7 @@ const adjust = async (req, res) => {
 };
 
 const summary = async (req, res) => {
-  const data = await commissionService.getSummary(req.validatedQuery);
+  const data = await commissionService.getSummary(req.valid.query);
   res.json({ success: true, data });
 };
 

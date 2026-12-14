@@ -34,7 +34,7 @@ const getCustomerProviderList = async () => {
   })
     .populate({
       path: "user_id",
-      select: "first_name last_name profile_image date_of_birth account_status"
+      select: "first_name last_name profile_image date_of_birth account_status phone_number"
     })
     .populate({
       path: "service_category_ids",
@@ -76,6 +76,8 @@ const getCustomerProviderList = async () => {
         name: businessName || fullName || "Unknown Provider",
 
         profile_image: user.profile_image || null,
+
+        phone_number: user.phone_number || null,
 
         age: calculateAge(user.date_of_birth),
 

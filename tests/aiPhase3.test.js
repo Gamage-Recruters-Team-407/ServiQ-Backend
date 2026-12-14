@@ -114,6 +114,48 @@ describe("Dev 19 Phase 3: Conversational Assistant & Clarification Engine", () =
     assert.equal(result.suggestedProviders[0].links.serviceDetails, "/services/svc-elec-1");
   });
 
+  it("should give a result-based reply for a location follow-up instead of generic model text", async () => {
+    let modelCallCount = 0;
+    const assistantService = createAIAssistantService({
+      catalogService: {
+        async fetchActiveCandidates() {
+          return [
+            {
+              serviceId: "svc-ac-1",
+              providerId: "prov-ac-1",
+              providerName: "Colombo AC Services",
+              categoryName: "AC Repair",
+              serviceName: "Home AC Repair & Maintenance",
+              priceAmount: 4500,
+              cities: ["Ratnapura"],
+              supportedLocations: ["Colombo"],
+              ratingAverage: 4.8,
+              ratingCount: 12,
+              verificationStatus: PROVIDER_VERIFICATION_STATUSES.VERIFIED,
+              accountStatus: PROVIDER_ACCOUNT_STATUSES.ACTIVE
+            }
+          ];
+        }
+      },
+      client: {
+        async generateText() {
+          modelCallCount += 1;
+          return { text: "Thanks!", source: "ai" };
+        }
+      }
+    });
+
+    const result = await assistantService.processAssistantMessage({
+      message: "in Colombo",
+      history: [{ role: "user", content: "I need AC repair" }]
+    });
+
+    assert.equal(modelCallCount, 0);
+    assert.equal(result.suggestedProviders.length, 1);
+    assert.match(result.reply, /found 1 verified AC & Appliance Repair match in Colombo/i);
+    assert.doesNotMatch(result.reply, /thanks/i);
+  });
+
   it("should return marketplace FAQ guidance without triggering clarification", async () => {
     const assistantService = createAIAssistantService({
       catalogService: createMockCatalogService(),

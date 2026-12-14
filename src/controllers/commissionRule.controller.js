@@ -40,8 +40,13 @@ const updateRule = async (req, res) => {
   res.json({ success: true, message: "Commission rule updated", data: after });
 };
 
+
 const setRuleStatus = async (req, res) => {
-  const { before, after } = await ruleService.setRuleStatus(req.params.id, req.body.rule_status);
+  const { before, after } = await ruleService.setRuleStatus(
+    req.params.id,
+    req.body.rule_status
+  );
+
   await writeAudit({
     req,
     action: `commission_rule.${req.body.rule_status.toLowerCase()}`,
@@ -50,7 +55,13 @@ const setRuleStatus = async (req, res) => {
     previousState: { rule_status: before.rule_status },
     newState: { rule_status: after.rule_status }
   });
-  res.json({ success: true, message: `Commission rule is now ${after.rule_status}`, data: after });
+
+  res.json({
+    success: true,
+    message: `Commission rule is now ${after.rule_status}`,
+    data: after
+  });
 };
+
 
 module.exports = { createRule, listRules, getRule, updateRule, setRuleStatus };
