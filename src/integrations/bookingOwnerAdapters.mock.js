@@ -1,5 +1,6 @@
-// MOCK ADAPTERS: Temporary implementations used until other developers' modules (Service, Provider, Customer, Availability, Notifications) are ready.
-// Once those modules are available, replace this file with the actual implementations.
+// MOCK ADAPTERS: Fake Service, Provider, Customer, Schedule and Notification data kept in memory.
+// Do not delete: the booking unit tests use this file. Without it the tests fail.
+// The real server uses bookingOwnerAdapters.js. Both files have the same function names.
 const MOCK_CUSTOMER_ID = "665f00000000000000000101";
 const MOCK_PROVIDER_ID = "665f00000000000000000201";
 const MOCK_PROVIDER2_ID = "665f00000000000000000202";

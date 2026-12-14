@@ -10,6 +10,7 @@ const Schedule = require("../models/Schedule");
 const Booking = require("../models/Booking");
 const { BOOKING_STATUSES: B, SCHEDULE_STATUSES: SCH } = require("../constants/enums");
 const { getDefaultService: getNotificationService } = require("../services/notification.service");
+const { serviceService } = require("../services/serviceService");
 
 // A valid MongoDB id is exactly 24 hex characters.
 const isId = (value) => /^[a-f\d]{24}$/i.test(String(value ?? ""));
@@ -24,22 +25,10 @@ const FREE_BOOKING_STATUSES = [B.REJECTED, B.CANCELLED];
 function createRealAdapters() {
   return {
     // ---------- Dev4: Service Catalogue (read-only) ----------
+    // Uses Dev4's getServiceForBooking. It returns null for catalog templates,
+    // and gives status "Inactive" when the service's category is inactive.
     async getService(id) {
-      if (!isId(id)) return null;
-      const s = await Service.findById(id).select("provider_id name status price duration_minutes").lean();
-      if (!s) return null;
-      return {
-        id: str(s._id),
-        provider_id: str(s.provider_id),
-        name: s.name,
-        status: s.status,
-        price: {
-          amount: s.price?.amount ?? 0,
-          currency: s.price?.currency || "LKR",
-          pricing_type: s.price?.pricing_type || null,
-        },
-        duration_minutes: s.duration_minutes,
-      };
+      return serviceService.getServiceForBooking(id);
     },
 
     // ---------- Dev3: Provider Profile (read-only) ----------
