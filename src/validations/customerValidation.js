@@ -6,7 +6,12 @@ const updateCustomerProfileSchema = z.object({
   last_name: z.string().trim().min(1, "Last name is required").max(60).optional(),
   phone_number: z.string().trim().regex(/^\+?[\d\s\-()]{7,18}$/, "Enter a valid phone number").optional(),
   bio: z.string().trim().max(500, "Bio cannot exceed 500 characters").optional(),
-  avatar_url: z.string().trim().url("Enter a valid URL for avatar").optional().or(z.literal("")),
+  // A web link, or a photo uploaded through POST /photo (stored as /uploads/customers/<file>)
+  avatar_url: z
+    .string()
+    .trim()
+    .refine((v) => v === "" || /^\/uploads\/customers\/[\w.-]+$/.test(v) || /^https?:\/\/\S+$/i.test(v), "Enter a valid URL for avatar")
+    .optional(),
   address: z.object({
     street: z.string().trim().optional(),
     city: z.string().trim().optional(),
