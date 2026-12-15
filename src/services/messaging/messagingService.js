@@ -9,9 +9,18 @@ const { MESSAGE_REACTIONS } = require("../../constants/messageReactions");
 const { Communication, Provider, User } = require("../../models");
 const { resolveBookingParticipants } = require("./bookingParticipantService");
 
+const MESSAGING_BOOKING_STATUSES = new Set([
+  BOOKING_STATUSES.ACCEPTED,
+  BOOKING_STATUSES.CONFIRMED
+]);
+
+function isMessagingAvailable(bookingStatus) {
+  return MESSAGING_BOOKING_STATUSES.has(bookingStatus);
+}
+
 function assertCanViewConversation(bookingStatus) {
-  if (bookingStatus !== BOOKING_STATUSES.CONFIRMED) {
-    throw new AppError("Messaging is available after the booking is confirmed", 409, "MESSAGING_NOT_CONFIRMED");
+  if (!isMessagingAvailable(bookingStatus)) {
+    throw new AppError("Messaging is available for accepted or confirmed bookings", 409, "MESSAGING_NOT_CONFIRMED");
   }
 }
 
@@ -79,7 +88,7 @@ function createMessagingService(dependencies = {}) {
         userId,
         userRole
       });
-      if (participants.bookingStatus !== BOOKING_STATUSES.CONFIRMED) return null;
+      if (!isMessagingAvailable(participants.bookingStatus)) return null;
 
       const otherUser = await UserModel.findById(participants.recipientUserId)
         .select("first_name last_name profile_image")
@@ -136,8 +145,8 @@ function createMessagingService(dependencies = {}) {
     }
 
     const participants = await resolveParticipants({ bookingId, userId, userRole });
-    if (participants.bookingStatus !== BOOKING_STATUSES.CONFIRMED) {
-      throw new AppError("Messaging is available after the booking is confirmed", 409, "MESSAGING_NOT_CONFIRMED");
+    if (!isMessagingAvailable(participants.bookingStatus)) {
+      throw new AppError("Messaging is available for accepted or confirmed bookings", 409, "MESSAGING_NOT_CONFIRMED");
     }
 
     if (replyToId) {
@@ -167,8 +176,8 @@ function createMessagingService(dependencies = {}) {
 
   async function markConversationRead({ userId, userRole, bookingId }) {
     const participants = await resolveParticipants({ bookingId, userId, userRole });
-    if (participants.bookingStatus !== BOOKING_STATUSES.CONFIRMED) {
-      throw new AppError("Read status is available only for confirmed bookings", 409, "MESSAGING_NOT_CONFIRMED");
+    if (!isMessagingAvailable(participants.bookingStatus)) {
+      throw new AppError("Read status is available only for accepted or confirmed bookings", 409, "MESSAGING_NOT_CONFIRMED");
     }
 
     const result = await CommunicationModel.updateMany(
@@ -190,8 +199,8 @@ function createMessagingService(dependencies = {}) {
 
   async function setMessageReaction({ userId, userRole, bookingId, messageId, emoji }) {
     const participants = await resolveParticipants({ bookingId, userId, userRole });
-    if (participants.bookingStatus !== BOOKING_STATUSES.CONFIRMED) {
-      throw new AppError("Messaging is available after the booking is confirmed", 409, "MESSAGING_NOT_CONFIRMED");
+    if (!isMessagingAvailable(participants.bookingStatus)) {
+      throw new AppError("Messaging is available for accepted or confirmed bookings", 409, "MESSAGING_NOT_CONFIRMED");
     }
     if (emoji !== null && !MESSAGE_REACTIONS.includes(emoji)) {
       throw new AppError("Reaction is not supported", 400, "INVALID_REACTION");
