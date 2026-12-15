@@ -18,7 +18,7 @@ const providerRoutes = require("./routes/providerRoutes");
 // dev 4
 const categoryRoutes = require("./routes/categoryRoutes");
 const serviceRoutes = require("./routes/serviceRoutes");
-// dev 7
+const disputeRoutes = require("./routes/disputeRoutes");
 const publicProviderRoutes = require("./routes/publicProviderRoutes");
 const discoveryRoutes = require("./routes/discoveryRoutes");
 // dev 7
@@ -82,7 +82,7 @@ app.use("/api/publicproviders", publicProviderRoutes);
 
 // dev 7
 app.use("/api", bookingRoutes);
-// dev 15
+app.use("/api/disputes", disputeRoutes);
 app.use("/api/earnings", earningsRouter);
 app.use("/api/providers", providerEarningsRouter);
 app.use("/api/admin/earnings", adminEarningsRouter);
