@@ -31,6 +31,7 @@ const {
 } = require("./routes/earnings.routes");
 const { notFoundHandler, errorHandler } = require("./middlewares/errorMiddleware");
 const reviewRoutes = require("./routes/reviewModule");
+const messagesRoutes = require("./routes/messages.routes");
 
 const app = express();
 
@@ -76,6 +77,7 @@ app.use("/api", discoveryRoutes);
 app.use("/api/providers", providerRoutes);
 //dev 7
 app.use("/api/reviews", reviewRoutes);
+app.use("/api/messages", messagesRoutes);
 app.use("/api/publicproviders", publicProviderRoutes);
 
 // dev 7

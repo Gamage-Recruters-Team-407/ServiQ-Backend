@@ -47,7 +47,7 @@ function queryResult(value) {
 test("sends a trimmed message to the participant resolved from the booking", async () => {
   let savedMessage;
   const service = createMessagingService({
-    resolveBookingParticipants: createResolver(),
+    resolveBookingParticipants: createResolver("Accepted"),
     Communication: {
       create: async (data) => {
         savedMessage = { _id: "message-1", ...data };
@@ -138,8 +138,8 @@ test("rejects messages for ended bookings", async () => {
   );
 });
 
-test("rejects sending and reacting before a booking is confirmed", async () => {
-  for (const bookingStatus of ["Requested", "Accepted", "In Progress"]) {
+test("rejects sending and reacting before a booking is accepted", async () => {
+  for (const bookingStatus of ["Requested", "In Progress"]) {
     let databaseTouched = false;
     const service = createMessagingService({
       resolveBookingParticipants: createResolver(bookingStatus),
@@ -181,7 +181,7 @@ test("returns only messages attached to the resolved booking in chronological or
   ];
   let query;
   const service = createMessagingService({
-    resolveBookingParticipants: createResolver("Confirmed"),
+    resolveBookingParticipants: createResolver("Accepted"),
     Communication: {
       find: (filter) => {
         query = filter;
@@ -198,17 +198,17 @@ test("returns only messages attached to the resolved booking in chronological or
 
   assert.deepEqual(query, { booking_id: bookingId });
   assert.deepEqual(result.items.map((item) => item.content), ["First", "Reply"]);
-  assert.equal(result.meta.booking_status, "Confirmed");
+  assert.equal(result.meta.booking_status, "Accepted");
 });
 
-test("denies history access for every non-confirmed booking", async () => {
+test("denies history access before acceptance and after the active booking statuses", async () => {
   for (const bookingStatus of [
     "Requested",
-    "Accepted",
     "In Progress",
     "Completed",
     "Cancelled",
-    "Rejected"
+    "Rejected",
+    "Disputed"
   ]) {
     let historyQueried = false;
     const service = createMessagingService({
@@ -233,17 +233,22 @@ test("denies history access for every non-confirmed booking", async () => {
   }
 });
 
-test("excludes unconfirmed bookings from the conversation list", async () => {
-  const pendingBookingId = "665f00000000000000000009";
+test("includes accepted and confirmed bookings in the conversation list", async () => {
+  const acceptedBookingId = "665f00000000000000000009";
+  const requestedBookingId = "665f00000000000000000010";
   const service = createMessagingService({
     resolveBookingParticipants: async ({ bookingId: requestedBookingId }) => ({
       bookingId: requestedBookingId,
-      bookingStatus: requestedBookingId === bookingId ? "Confirmed" : "Accepted",
+      bookingStatus: requestedBookingId === bookingId
+        ? "Confirmed"
+        : requestedBookingId === acceptedBookingId
+          ? "Accepted"
+          : "Requested",
       senderUserId: customerUserId,
       recipientUserId: providerUserId
     }),
     Communication: {
-      aggregate: async () => [bookingId, pendingBookingId].map((id) => ({
+      aggregate: async () => [bookingId, acceptedBookingId, requestedBookingId].map((id) => ({
         _id: id,
         unread_count: 0,
         latest_message: {
@@ -271,7 +276,7 @@ test("excludes unconfirmed bookings from the conversation list", async () => {
     { limit: 20 }
   );
 
-  assert.deepEqual(result.items.map((item) => item.booking_id), [bookingId]);
+  assert.deepEqual(result.items.map((item) => item.booking_id), [bookingId, acceptedBookingId]);
 });
 
 test("denies non-participants access to history, sending, and read receipts", async () => {
@@ -353,7 +358,7 @@ test("does not expose a conversation to a non-booking participant", async () => 
 test("marks only incoming unread messages as read", async () => {
   let update;
   const service = createMessagingService({
-    resolveBookingParticipants: createResolver(),
+    resolveBookingParticipants: createResolver("Accepted"),
     Communication: {
       updateMany: async (filter, patch) => {
         update = { filter, patch };
@@ -403,7 +408,7 @@ test("allows a participant to replace and remove their reaction", async () => {
     save: async () => {}
   };
   const service = createMessagingService({
-    resolveBookingParticipants: createResolver(),
+    resolveBookingParticipants: createResolver("Accepted"),
     Communication: {
       findOne: async (filter) => {
         assert.deepEqual(filter, { _id: message._id, booking_id: bookingId });
