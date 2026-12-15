@@ -123,20 +123,6 @@ exports.createDispute = async (req, res, next) => {
       });
     }
 
-    // Prevent another active dispute for the same booking.
-    const existingDispute = await Dispute.findOne({
-      booking_id: booking._id,
-      status: { $ne: DISPUTE_STATUSES.CLOSED }
-    });
-
-    if (existingDispute) {
-      return res.status(409).json({
-        success: false,
-        message: "An active dispute already exists for this booking.",
-        dispute_reference: existingDispute.dispute_reference
-      });
-    }
-
     const payment = await Payment.findOne({
       booking_id: booking._id
     }).sort({ created_at: -1 });
@@ -191,6 +177,19 @@ exports.getMyDisputes = async (req, res, next) => {
 
     if (req.query.status) {
       filter.status = req.query.status;
+    }
+
+    if (req.query.direction && !["raised_by_me", "raised_against_me"].includes(req.query.direction)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid dispute direction."
+      });
+    }
+
+    if (req.query.direction === "raised_by_me") {
+      filter.raised_by = req.user._id;
+    } else if (req.query.direction === "raised_against_me") {
+      filter.raised_by = { $ne: req.user._id };
     }
 
     const page = Math.max(1, Number(req.query.page) || 1);
