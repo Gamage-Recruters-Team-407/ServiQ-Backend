@@ -1,7 +1,18 @@
+const fs = require("fs/promises");
+const path = require("path");
 const mongoose = require("mongoose");
 const User = require("../models/User");
 const Customer = require("../models/Customer");
 const { AppError } = require("../utils/authUtils");
+
+const CUSTOMER_PHOTO_PREFIX = "/uploads/customers/";
+
+// Removes an old uploaded photo. Only files in uploads/customers are touched (never a URL or another folder).
+async function removeOldPhoto(url) {
+  if (typeof url !== "string" || !url.startsWith(CUSTOMER_PHOTO_PREFIX)) return;
+  const file = path.basename(url);
+  await fs.unlink(path.join(process.cwd(), "uploads", "customers", file)).catch(() => {});
+}
 
 function createCustomerService({ UserModel = User, CustomerModel = Customer } = {}) {
   
@@ -28,7 +39,7 @@ function createCustomerService({ UserModel = User, CustomerModel = Customer } = 
       throw new AppError("User not found", 404, "USER_NOT_FOUND");
     }
 
-    const { first_name, last_name, phone_number, avatar_url, address, preferences } = updateData;
+    const { first_name, last_name, phone_number, bio, avatar_url, address, preferences } = updateData;
 
     const customerUpdatePayload = {};
     const userUpdatePayload = {};
@@ -44,6 +55,9 @@ function createCustomerService({ UserModel = User, CustomerModel = Customer } = 
     if (phone_number !== undefined) {
       customerUpdatePayload["profile_details.phone_number"] = phone_number;
       userUpdatePayload.phone_number = phone_number;
+    }
+    if (bio !== undefined) {
+      customerUpdatePayload["profile_details.bio"] = bio;
     }
     if (avatar_url !== undefined) {
       customerUpdatePayload["profile_details.avatar_url"] = avatar_url;
@@ -68,6 +82,19 @@ function createCustomerService({ UserModel = User, CustomerModel = Customer } = 
     }
 
     return updatedCustomer;
+  }
+
+  // 2b. Profile photo (file already saved by the upload middleware)
+  async function updateCustomerPhoto(userId, photoPath) {
+    const customer = await CustomerModel.findOne({ user_id: userId });
+    if (!customer) throw new AppError("Customer profile not found", 404, "CUSTOMER_NOT_FOUND");
+
+    const oldPhoto = customer.profile_details?.avatar_url;
+    await CustomerModel.updateOne({ user_id: userId }, { $set: { "profile_details.avatar_url": photoPath } });
+    await UserModel.updateOne({ _id: userId }, { $set: { profile_image: photoPath } });
+
+    if (oldPhoto && oldPhoto !== photoPath) await removeOldPhoto(oldPhoto);
+    return { avatar_url: photoPath };
   }
 
   // 3. Delete Customer Account (Cascading Delete)
@@ -96,6 +123,7 @@ function createCustomerService({ UserModel = User, CustomerModel = Customer } = 
   return {
     getCustomerProfile,
     updateCustomerProfile,
+    updateCustomerPhoto,
     deleteCustomerAccount
   };
 }
