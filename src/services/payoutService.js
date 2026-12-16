@@ -1,3 +1,4 @@
+const mongoose = require("mongoose");
 const Payout = require("../models/Payout");
 const Earnings = require("../models/Earnings");
 const Provider = require("../models/Provider");
@@ -296,15 +297,32 @@ async function requestPayout(providerId, payload = {}) {
       } else {
         // Split this earning document into the requested portion and the remaining available portion
         const leftoverCents = docCents - remainingCents;
-        const { _id, __v, created_at, updated_at, ...restFields } = earning;
+        const allocatedAmount = remainingCents / 100;
+        const leftoverAmount = leftoverCents / 100;
+
+        const {
+          _id,
+          __v,
+          created_at,
+          updated_at,
+          payment_id,
+          commission_id,
+          net_earnings,
+          amount: oldAmount,
+          ...restFields
+        } = earning;
+
+        const splitSetFields = {
+          earnings_amount: allocatedAmount,
+          payout_id: created._id
+        };
+        if (net_earnings !== undefined) splitSetFields.net_earnings = allocatedAmount;
+        if (oldAmount !== undefined) splitSetFields.amount = allocatedAmount;
 
         const updatedSplit = await Earnings.updateOne(
           { ...filter, _id: earning._id },
           {
-            $set: {
-              earnings_amount: remainingCents / 100,
-              payout_id: created._id
-            }
+            $set: splitSetFields
           },
           { session }
         );
@@ -313,12 +331,18 @@ async function requestPayout(providerId, payload = {}) {
           throw new AppError("Available earnings changed. Refresh the balance and try again.", 409, "PAYOUT_BALANCE_CHANGED");
         }
 
-        await Earnings.create([{
+        const leftoverDoc = {
           ...restFields,
-          earnings_amount: leftoverCents / 100,
+          earnings_amount: leftoverAmount,
           payout_id: null,
-          earnings_status: EARNINGS_STATUSES.AVAILABLE
-        }], { session });
+          earnings_status: EARNINGS_STATUSES.AVAILABLE,
+          payment_id: new mongoose.Types.ObjectId(),
+          commission_id: new mongoose.Types.ObjectId()
+        };
+        if (net_earnings !== undefined) leftoverDoc.net_earnings = leftoverAmount;
+        if (oldAmount !== undefined) leftoverDoc.amount = leftoverAmount;
+
+        await Earnings.create([leftoverDoc], { session });
 
         remainingCents = 0;
       }
