@@ -1,6 +1,27 @@
 const mongoose = require("mongoose");
 const { EARNINGS_STATUSES } = require("../constants/enums");
 
+const earningAllocationSchema = new mongoose.Schema(
+  {
+    payout_id: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Payout",
+      required: true
+    },
+    amount: {
+      type: Number,
+      required: true,
+      min: 0
+    },
+    status: {
+      type: String,
+      enum: ["RESERVED", "PAID", "RELEASED"],
+      default: "RESERVED"
+    }
+  },
+  { _id: false }
+);
+
 const earningsSchema = new mongoose.Schema(
   {
     provider_id: {
@@ -34,6 +55,10 @@ const earningsSchema = new mongoose.Schema(
       ref: "Payout",
       default: null,
       index: true
+    },
+    allocations: {
+      type: [earningAllocationSchema],
+      default: []
     },
     transaction_amount: {
       type: Number,
@@ -81,5 +106,6 @@ const earningsSchema = new mongoose.Schema(
 );
 
 earningsSchema.index({ provider_id: 1, earnings_status: 1 });
+earningsSchema.index({ "allocations.payout_id": 1 });
 
 module.exports = mongoose.model("Earnings", earningsSchema);
