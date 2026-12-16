@@ -21,6 +21,18 @@ const transactionSchema = new mongoose.Schema(
       default: null,
       index: true
     },
+    booking_id: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Booking",
+      default: null,
+      index: true
+    },
+    booking_reference: {
+      type: String,
+      trim: true,
+      uppercase: true,
+      default: ""
+    },
     customer_email: {
       type: String,
       required: true,

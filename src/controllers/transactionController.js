@@ -1,5 +1,9 @@
 const crypto = require("crypto");
+const mongoose = require("mongoose");
 const Transaction = require("../models/Transaction");
+const Booking = require("../models/Booking");
+const BookingStatusHistory = require("../models/BookingStatusHistory");
+const { BOOKING_STATUSES } = require("../constants/enums");
 const { AppError, verifyAccessToken } = require("../utils/authUtils");
 const { sendPaymentConfirmationCodeEmail } = require("../integrations/emailService");
 
@@ -69,6 +73,8 @@ function extractOptionalUser(req) {
 async function initiateTransaction(req, res, next) {
   try {
     const {
+      booking_id,
+      booking_reference,
       service_id,
       service_name,
       service_category,
@@ -122,8 +128,20 @@ async function initiateTransaction(req, res, next) {
     const code = generateSixDigitCode();
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
+    let linkedBookingId = null;
+    let linkedBookingReference = String(booking_reference || "").trim().toUpperCase();
+    if (booking_id && mongoose.Types.ObjectId.isValid(booking_id)) {
+      const bookingDoc = await Booking.findById(booking_id).select("_id booking_reference").lean();
+      if (bookingDoc) {
+        linkedBookingId = bookingDoc._id;
+        linkedBookingReference = bookingDoc.booking_reference || linkedBookingReference;
+      }
+    }
+
     const transaction = await Transaction.create({
       user_id: authUser?.id || null,
+      booking_id: linkedBookingId,
+      booking_reference: linkedBookingReference,
       customer_email: cleanEmail,
       service_id: String(service_id),
       service_name: String(service_name),
@@ -159,6 +177,8 @@ async function initiateTransaction(req, res, next) {
       data: {
         transaction_id: transaction._id,
         transaction_reference: transaction.transaction_reference,
+        booking_id: transaction.booking_id,
+        booking_reference: transaction.booking_reference,
         customer_email: transaction.customer_email,
         service_id: transaction.service_id,
         service_name: transaction.service_name,
@@ -214,6 +234,8 @@ async function confirmTransaction(req, res, next) {
         data: {
           transaction_id: transaction._id,
           transaction_reference: transaction.transaction_reference,
+          booking_id: transaction.booking_id,
+          booking_reference: transaction.booking_reference,
           status: transaction.status,
           confirmed_at: transaction.confirmed_at
         }
@@ -236,12 +258,34 @@ async function confirmTransaction(req, res, next) {
     transaction.confirmation_code_hash = null;
     await transaction.save();
 
+    if (transaction.booking_id) {
+      const bookingDoc = await Booking.findById(transaction.booking_id);
+      if (
+        bookingDoc &&
+        [BOOKING_STATUSES.ACCEPTED, BOOKING_STATUSES.REQUESTED].includes(bookingDoc.booking_status)
+      ) {
+        const previousStatus = bookingDoc.booking_status;
+        bookingDoc.booking_status = BOOKING_STATUSES.CONFIRMED;
+        await bookingDoc.save();
+        await BookingStatusHistory.create({
+          booking_id: bookingDoc._id,
+          from_status: previousStatus,
+          to_status: BOOKING_STATUSES.CONFIRMED,
+          changed_by: transaction.user_id || null,
+          changed_by_role: "system",
+          reason: `Payment confirmed (${transaction.transaction_reference})`
+        });
+      }
+    }
+
     return res.status(200).json({
       success: true,
       message: "Transaction confirmed successfully.",
       data: {
         transaction_id: transaction._id,
         transaction_reference: transaction.transaction_reference,
+        booking_id: transaction.booking_id,
+        booking_reference: transaction.booking_reference,
         customer_email: transaction.customer_email,
         service_name: transaction.service_name,
         provider_name: transaction.provider_name,
@@ -326,8 +370,14 @@ async function getTransactions(req, res, next) {
       orFilters.push({ customer_email: queryEmail });
     }
 
-    const filter = orFilters.length > 0 ? { $or: orFilters } : {};
-    const transactions = await Transaction.find(filter)
+    if (orFilters.length === 0) {
+      return res.status(200).json({
+        success: true,
+        data: []
+      });
+    }
+
+    const transactions = await Transaction.find({ $or: orFilters })
       .sort({ created_at: -1 })
       .limit(100)
       .lean();
