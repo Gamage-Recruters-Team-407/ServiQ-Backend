@@ -149,7 +149,7 @@ async function getEligibility(providerId, earnings) {
     eligible: reasons.length === 0,
     minPayoutAmount: MIN_PAYOUT_AMOUNT,
     availableForPayout: summary.availableForPayout,
-    partialPayoutsAllowed: false,
+    partialPayoutsAllowed: true,
     destinationConfigured: Boolean(destinationRef),
     destinationRef: maskDestination(destinationRef),
     reasons
@@ -242,7 +242,8 @@ async function getDashboard(providerId, months = 6) {
 
 async function requestPayout(providerId, payload = {}) {
   if (!providerId) throw new AppError("Provider profile is required.", 403, "PAYOUT_PROVIDER_REQUIRED");
-  const amount = Number(payload?.payout_amount);
+  const rawAmount = payload?.payout_amount ?? payload?.amount;
+  const amount = Number(rawAmount);
   const requestedCents = Math.round(amount * 100);
   const currency = String(payload?.currency || "LKR").trim().toUpperCase();
   if (!Number.isSafeInteger(requestedCents) || requestedCents < MIN_PAYOUT_AMOUNT * 100 || amount !== requestedCents / 100 || currency !== "LKR") {
@@ -261,10 +262,15 @@ async function requestPayout(providerId, payload = {}) {
     }
 
     const filter = availableEarningsFilter(providerId);
-    const earnings = await Earnings.find(filter, "_id earnings_amount", { session }).lean();
+    const earnings = await Earnings.find(filter, null, { session }).sort({ created_at: 1, _id: 1 }).lean();
     const availableCents = earnings.reduce((sum, earning) => sum + earningCents(earning), 0);
-    if (requestedCents !== availableCents) {
-      throw new AppError("Request the full available balance. Refresh the balance if it has changed.", 409, "PAYOUT_BALANCE_CHANGED");
+
+    if (requestedCents > availableCents) {
+      throw new AppError(
+        `Requested amount (LKR ${amount.toLocaleString()}) exceeds available balance (LKR ${(availableCents / 100).toLocaleString()}).`,
+        400,
+        "INSUFFICIENT_AVAILABLE_BALANCE"
+      );
     }
 
     const [created] = await Payout.create([{
@@ -276,14 +282,63 @@ async function requestPayout(providerId, payload = {}) {
       payout_status: PAYOUT_STATUSES.AWAITING_APPROVAL
     }], { session });
 
-    const reserved = await Earnings.updateMany(
-      { ...filter, _id: { $in: earnings.map((earning) => earning._id) } },
-      { $set: { payout_id: created._id } },
-      { session }
-    );
-    if (reserved.modifiedCount !== earnings.length) {
-      throw new AppError("Available earnings changed. Refresh the balance and try again.", 409, "PAYOUT_BALANCE_CHANGED");
+    // Allocate available earnings FIFO up to requestedCents (supports both full & partial payouts)
+    let remainingCents = requestedCents;
+    const fullDocIds = [];
+
+    for (const earning of earnings) {
+      if (remainingCents <= 0) break;
+      const docCents = earningCents(earning);
+
+      if (docCents <= remainingCents) {
+        fullDocIds.push(earning._id);
+        remainingCents -= docCents;
+      } else {
+        // Split this earning document into the requested portion and the remaining available portion
+        const leftoverCents = docCents - remainingCents;
+        const { _id, __v, created_at, updated_at, ...restFields } = earning;
+
+        const updatedSplit = await Earnings.updateOne(
+          { ...filter, _id: earning._id },
+          {
+            $set: {
+              earnings_amount: remainingCents / 100,
+              payout_id: created._id
+            }
+          },
+          { session }
+        );
+
+        if (updatedSplit.modifiedCount !== 1) {
+          throw new AppError("Available earnings changed. Refresh the balance and try again.", 409, "PAYOUT_BALANCE_CHANGED");
+        }
+
+        await Earnings.create([{
+          ...restFields,
+          earnings_amount: leftoverCents / 100,
+          payout_id: null,
+          earnings_status: EARNINGS_STATUSES.AVAILABLE
+        }], { session });
+
+        remainingCents = 0;
+      }
     }
+
+    if (fullDocIds.length > 0) {
+      const reserved = await Earnings.updateMany(
+        { ...filter, _id: { $in: fullDocIds } },
+        { $set: { payout_id: created._id } },
+        { session }
+      );
+      if (reserved.modifiedCount !== fullDocIds.length) {
+        throw new AppError("Available earnings changed. Refresh the balance and try again.", 409, "PAYOUT_BALANCE_CHANGED");
+      }
+    }
+
+    if (remainingCents !== 0) {
+      throw new AppError("Unable to allocate requested payout amount. Refresh and try again.", 409, "PAYOUT_BALANCE_CHANGED");
+    }
+
     return presentPayout(created.toObject());
   });
 }
