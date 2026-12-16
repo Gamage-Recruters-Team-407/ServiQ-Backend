@@ -1,28 +1,12 @@
 const Provider = require("../models/Provider");
 const payoutService = require("../services/payoutService");
+const AppError = require("../utils/AppError");
 
 async function resolveProviderId(req) {
-  if (req.user?.providerId) return req.user.providerId;
-  if (req.user?.provider?._id) return req.user.provider._id;
-  if (req.user?.provider) return req.user.provider;
-
-  const userId = req.user?._id || req.user?.id || req.user?.userId;
-  if (userId) {
-    const provider = await Provider.findOne({ user_id: userId }).lean().catch(() => null);
-    if (provider?._id) return provider._id;
-  }
-
-  // Fallback for non-production local testing only
-  if (process.env.NODE_ENV !== "production") {
-    return (
-      req.query?.providerId ||
-      req.body?.providerId ||
-      req.headers["x-provider-id"] ||
-      null
-    );
-  }
-
-  return null;
+  const userId = req.user?._id;
+  const provider = userId ? await Provider.findOne({ user_id: userId }, "_id").lean() : null;
+  if (!provider) throw new AppError("Provider profile is required.", 403, "PAYOUT_PROVIDER_REQUIRED");
+  return provider._id;
 }
 
 const payoutController = {
@@ -57,10 +41,7 @@ const payoutController = {
         data: created
       });
     } catch (err) {
-      return res.status(400).json({
-        success: false,
-        message: err.message || "Failed to submit payout request."
-      });
+      return next(err);
     }
   },
 
@@ -70,7 +51,8 @@ const payoutController = {
       const data = await payoutService.getPayoutHistory(providerId, {
         status: req.query.status,
         search: req.query.search,
-        sort: req.query.sort
+        sort: req.query.sort,
+        dateRange: req.query.dateRange
       });
       return res.status(200).json({ success: true, data });
     } catch (err) {
