@@ -1,4 +1,3 @@
-const mongoose = require("mongoose");
 const Payout = require("../models/Payout");
 const Earnings = require("../models/Earnings");
 const Provider = require("../models/Provider");
@@ -59,18 +58,25 @@ function resolveProviderDestination(provider) {
   );
 }
 
+function activeReservedCents(earning) {
+  const list = Array.isArray(earning?.allocations) ? earning.allocations : [];
+  return list
+    .filter((a) => a && (a.status === "RESERVED" || a.status === "PAID"))
+    .reduce((sum, a) => sum + Math.round((Number(a.amount) || 0) * 100), 0);
+}
+
+function availableEarningCents(earning) {
+  const totalCents = Math.round(getEarningAmount(earning) * 100);
+  return Math.max(0, totalCents - activeReservedCents(earning));
+}
+
 function availableEarningsFilter(providerId) {
   return {
     provider_id: providerId,
     earnings_status: EARNINGS_STATUSES.AVAILABLE,
-    payout_id: null,
     currency: "LKR",
     earnings_amount: { $gte: 0.01 }
   };
-}
-
-function earningCents(earning) {
-  return Math.round(earning.earnings_amount * 100);
 }
 
 function getDateRangeStart(dateRange) {
@@ -98,13 +104,19 @@ async function getProviderEarningsSummary(providerId) {
   if (!providerId) return result;
 
   const docs = await Earnings.find({ provider_id: providerId }).lean();
+  let availableCentsSum = 0;
+
   for (const doc of docs) {
     const amount = getEarningAmount(doc);
     const status = getEarningStatus(doc);
     result.totalRecordedEarnings += amount;
 
-    if (doc.earnings_status === EARNINGS_STATUSES.AVAILABLE && !doc.payout_id && doc.currency === "LKR" && doc.earnings_amount >= 0.01) {
-      result.availableDocs.push(doc);
+    if (doc.earnings_status === EARNINGS_STATUSES.AVAILABLE && doc.currency === "LKR") {
+      const remCents = availableEarningCents(doc);
+      if (remCents > 0) {
+        result.availableDocs.push({ ...doc, remaining_amount: remCents / 100 });
+        availableCentsSum += remCents;
+      }
     } else if (status === EARNINGS_STATUSES.PAID_OUT) {
       result.successfullyPaid += amount;
     } else if (
@@ -119,7 +131,7 @@ async function getProviderEarningsSummary(providerId) {
     }
   }
 
-  result.availableForPayout = result.availableDocs.reduce((sum, earning) => sum + earningCents(earning), 0) / 100;
+  result.availableForPayout = availableCentsSum / 100;
   return result;
 }
 
@@ -131,7 +143,7 @@ async function getEligibility(providerId, earnings) {
     provider = await Provider.findById(providerId).lean();
   }
 
-  const summary = earnings || await getProviderEarningsSummary(providerId);
+  const summary = earnings || (await getProviderEarningsSummary(providerId));
   const destinationRef = resolveProviderDestination(provider);
 
   if (provider?.account_status !== PROVIDER_ACCOUNT_STATUSES.ACTIVE) {
@@ -247,8 +259,17 @@ async function requestPayout(providerId, payload = {}) {
   const amount = Number(rawAmount);
   const requestedCents = Math.round(amount * 100);
   const currency = String(payload?.currency || "LKR").trim().toUpperCase();
-  if (!Number.isSafeInteger(requestedCents) || requestedCents < MIN_PAYOUT_AMOUNT * 100 || amount !== requestedCents / 100 || currency !== "LKR") {
-    throw new AppError(`Enter an LKR payout amount of at least ${MIN_PAYOUT_AMOUNT} with up to two decimal places.`, 400, "INVALID_PAYOUT_AMOUNT");
+  if (
+    !Number.isSafeInteger(requestedCents) ||
+    requestedCents < MIN_PAYOUT_AMOUNT * 100 ||
+    amount !== requestedCents / 100 ||
+    currency !== "LKR"
+  ) {
+    throw new AppError(
+      `Enter an LKR payout amount of at least ${MIN_PAYOUT_AMOUNT} with up to two decimal places.`,
+      400,
+      "INVALID_PAYOUT_AMOUNT"
+    );
   }
   const method = normalizePayoutMethod(payload?.payout_method);
 
@@ -264,7 +285,7 @@ async function requestPayout(providerId, payload = {}) {
 
     const filter = availableEarningsFilter(providerId);
     const earnings = await Earnings.find(filter, null, { session }).sort({ created_at: 1, _id: 1 }).lean();
-    const availableCents = earnings.reduce((sum, earning) => sum + earningCents(earning), 0);
+    const availableCents = earnings.reduce((sum, earning) => sum + availableEarningCents(earning), 0);
 
     if (requestedCents > availableCents) {
       throw new AppError(
@@ -274,97 +295,108 @@ async function requestPayout(providerId, payload = {}) {
       );
     }
 
-    const [created] = await Payout.create([{
-      provider_id: providerId,
-      payout_amount: amount,
-      currency,
-      payout_method: method,
-      destination_ref: destinationRef,
-      payout_status: PAYOUT_STATUSES.AWAITING_APPROVAL
-    }], { session });
+    const [created] = await Payout.create(
+      [
+        {
+          provider_id: providerId,
+          payout_amount: amount,
+          currency,
+          payout_method: method,
+          destination_ref: destinationRef,
+          payout_status: PAYOUT_STATUSES.AWAITING_APPROVAL,
+          earning_allocations: []
+        }
+      ],
+      { session }
+    );
 
-    // Allocate available earnings FIFO up to requestedCents (supports both full & partial payouts)
     let remainingCents = requestedCents;
-    const fullDocIds = [];
+    const payoutAllocations = [];
 
     for (const earning of earnings) {
       if (remainingCents <= 0) break;
-      const docCents = earningCents(earning);
+      const docAvailableCents = availableEarningCents(earning);
+      if (docAvailableCents <= 0) continue;
 
-      if (docCents <= remainingCents) {
-        fullDocIds.push(earning._id);
-        remainingCents -= docCents;
-      } else {
-        // Split this earning document into the requested portion and the remaining available portion
-        const leftoverCents = docCents - remainingCents;
-        const allocatedAmount = remainingCents / 100;
-        const leftoverAmount = leftoverCents / 100;
+      const allocateCents = Math.min(docAvailableCents, remainingCents);
+      const allocatedAmount = allocateCents / 100;
 
-        const {
-          _id,
-          __v,
-          created_at,
-          updated_at,
-          payment_id,
-          commission_id,
-          net_earnings,
-          amount: oldAmount,
-          ...restFields
-        } = earning;
-
-        const splitSetFields = {
-          earnings_amount: allocatedAmount,
-          payout_id: created._id
-        };
-        if (net_earnings !== undefined) splitSetFields.net_earnings = allocatedAmount;
-        if (oldAmount !== undefined) splitSetFields.amount = allocatedAmount;
-
-        const updatedSplit = await Earnings.updateOne(
-          { ...filter, _id: earning._id },
-          {
-            $set: splitSetFields
-          },
-          { session }
-        );
-
-        if (updatedSplit.modifiedCount !== 1) {
-          throw new AppError("Available earnings changed. Refresh the balance and try again.", 409, "PAYOUT_BALANCE_CHANGED");
-        }
-
-        const leftoverDoc = {
-          ...restFields,
-          earnings_amount: leftoverAmount,
-          payout_id: null,
-          earnings_status: EARNINGS_STATUSES.AVAILABLE,
-          payment_id: new mongoose.Types.ObjectId(),
-          commission_id: new mongoose.Types.ObjectId()
-        };
-        if (net_earnings !== undefined) leftoverDoc.net_earnings = leftoverAmount;
-        if (oldAmount !== undefined) leftoverDoc.amount = leftoverAmount;
-
-        await Earnings.create([leftoverDoc], { session });
-
-        remainingCents = 0;
-      }
-    }
-
-    if (fullDocIds.length > 0) {
-      const reserved = await Earnings.updateMany(
-        { ...filter, _id: { $in: fullDocIds } },
-        { $set: { payout_id: created._id } },
+      const updated = await Earnings.updateOne(
+        { _id: earning._id, earnings_status: EARNINGS_STATUSES.AVAILABLE },
+        {
+          $push: {
+            allocations: {
+              payout_id: created._id,
+              amount: allocatedAmount,
+              status: "RESERVED"
+            }
+          }
+        },
         { session }
       );
-      if (reserved.modifiedCount !== fullDocIds.length) {
+
+      if (updated.modifiedCount !== 1) {
         throw new AppError("Available earnings changed. Refresh the balance and try again.", 409, "PAYOUT_BALANCE_CHANGED");
       }
+
+      payoutAllocations.push({
+        earnings_id: earning._id,
+        amount: allocatedAmount
+      });
+
+      remainingCents -= allocateCents;
     }
 
     if (remainingCents !== 0) {
       throw new AppError("Unable to allocate requested payout amount. Refresh and try again.", 409, "PAYOUT_BALANCE_CHANGED");
     }
 
-    return presentPayout(created.toObject());
+    await Payout.updateOne(
+      { _id: created._id },
+      { $set: { earning_allocations: payoutAllocations } },
+      { session }
+    );
+
+    const updatedPayout = await Payout.findById(created._id, null, { session }).lean();
+    return presentPayout(updatedPayout);
   });
+}
+
+async function releasePayoutAllocations(payoutId, session) {
+  const earningsDocs = await Earnings.find({ "allocations.payout_id": payoutId }, null, { session });
+  for (const doc of earningsDocs) {
+    let changed = false;
+    for (const alloc of doc.allocations) {
+      if (String(alloc.payout_id) === String(payoutId) && alloc.status === "RESERVED") {
+        alloc.status = "RELEASED";
+        changed = true;
+      }
+    }
+    if (changed) {
+      if (doc.earnings_status !== EARNINGS_STATUSES.PAID_OUT) {
+        doc.earnings_status = EARNINGS_STATUSES.AVAILABLE;
+      }
+      await doc.save({ session });
+    }
+  }
+}
+
+async function rejectPayout(payoutId, reason = "Rejected", session = null) {
+  const run = async (txSession) => {
+    const payout = await Payout.findById(payoutId, null, { session: txSession });
+    if (!payout) {
+      throw new AppError("Payout not found.", 404, "PAYOUT_NOT_FOUND");
+    }
+    payout.payout_status = PAYOUT_STATUSES.REJECTED;
+    if (reason) payout.failure_reason = reason;
+    await payout.save({ session: txSession });
+
+    await releasePayoutAllocations(payout._id, txSession);
+    return presentPayout(payout.toObject());
+  };
+
+  if (session) return run(session);
+  return Payout.db.transaction(run);
 }
 
 async function getPayoutHistory(providerId, filters = {}) {
@@ -406,7 +438,8 @@ async function getPayoutHistory(providerId, filters = {}) {
       PAYOUT_STATUSES.PENDING,
       PAYOUT_STATUSES.AWAITING_APPROVAL,
       PAYOUT_STATUSES.REQUIRES_REVIEW,
-      PAYOUT_STATUSES.FAILED
+      PAYOUT_STATUSES.FAILED,
+      PAYOUT_STATUSES.REJECTED
     ].includes(i.payout_status)
   ).length;
 
@@ -426,8 +459,9 @@ async function getPayoutById(payoutId, providerId) {
   const payout = await Payout.findOne({ _id: payoutId, provider_id: providerId }).lean();
   if (!payout) return null;
 
-  const relatedEarnings = await Earnings.find({ payout_id: payout._id, provider_id: providerId })
-    .select("booking_id earnings_amount currency earnings_status").lean();
+  const relatedEarnings = await Earnings.find({ "allocations.payout_id": payout._id, provider_id: providerId })
+    .select("booking_id earnings_amount currency earnings_status allocations")
+    .lean();
 
   return {
     payout: presentPayout(payout),
@@ -466,6 +500,8 @@ module.exports = {
   getEligibility,
   getDashboard,
   requestPayout,
+  releasePayoutAllocations,
+  rejectPayout,
   getPayoutHistory,
   getPayoutById
 };

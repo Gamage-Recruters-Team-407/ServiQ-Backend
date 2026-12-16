@@ -49,6 +49,20 @@ const payoutSchema = new mongoose.Schema(
       default: PAYOUT_STATUSES.PENDING,
       index: true
     },
+    earning_allocations: [
+      {
+        earnings_id: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "Earnings",
+          required: true
+        },
+        amount: {
+          type: Number,
+          required: true,
+          min: 0
+        }
+      }
+    ],
     external_txn_ref: {
       type: String,
       trim: true,
