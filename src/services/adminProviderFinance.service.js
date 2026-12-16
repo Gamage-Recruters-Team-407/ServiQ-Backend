@@ -4,7 +4,7 @@ const Provider = require("../models/Provider");
 const User = require("../models/User");
 const AppError = require("../utils/AppError");
 const { recordAuditLog } = require("../utils/auditLogger");
-const { PAYOUT_STATUSES, EARNINGS_STATUSES, AUDIT_EVENT_TYPES } = require("../constants/enums");
+const { PAYOUT_STATUSES, EARNINGS_STATUSES, PROVIDER_ACCOUNT_STATUSES, AUDIT_EVENT_TYPES } = require("../constants/enums");
 
 const PAYOUT_SUMMARY_STATUSES = [
   PAYOUT_STATUSES.PENDING,
@@ -120,7 +120,7 @@ async function getFinanceRecord(kind, id) {
       details.failure_reason = failure_reason || null;
     }
     if (PAYOUT_REVIEW_ACTIONS.approve.from === record.payout_status || PAYOUT_REVIEW_ACTIONS.submit_for_approval.from === record.payout_status) {
-      details.eligibility = await getPayoutEligibility({ ...details, provider_id: details.provider_id?.id, destination_ref }, Earnings);
+      details.eligibility = await getPayoutEligibility({ ...details, provider_id: details.provider_id?.id, destination_ref }, Earnings, Provider);
     }
     return details;
   }
@@ -128,31 +128,43 @@ async function getFinanceRecord(kind, id) {
   return record;
 }
 
-async function getPayoutEligibility(payout, EarningsModel, session) {
+async function getPayoutEligibility(payout, EarningsModel, ProviderModel, session) {
   const destinationConfigured = Boolean(payout.destination_ref?.trim());
-  const amountValid = Number.isFinite(payout.payout_amount) && payout.payout_amount > 0;
+  const requestedCents = Math.round(payout.payout_amount * 100);
+  const amountValid = Number.isFinite(requestedCents) && requestedCents > 0;
+  const provider = payout.provider_id
+    ? await ProviderModel.findById(payout.provider_id, "account_status", { session }).lean()
+    : null;
+  const providerAccountStatus = provider?.account_status ?? null;
   const linkedEarnings = await EarningsModel.find({ payout_id: payout._id }, null, { session })
     .select("provider_id earnings_status earnings_amount currency").lean();
   const eligibleEarnings = linkedEarnings.filter((earning) =>
     String(earning.provider_id) === String(payout.provider_id) &&
     earning.currency === payout.currency &&
     earning.earnings_status === EARNINGS_STATUSES.AVAILABLE &&
-    Number.isFinite(earning.earnings_amount)
+    Number.isFinite(earning.earnings_amount) &&
+    Math.round(earning.earnings_amount * 100) > 0
   );
   const totalCents = eligibleEarnings.reduce((sum, earning) => sum + Math.round(earning.earnings_amount * 100), 0);
-  const shortfall = amountValid ? Math.max(0, Math.round(payout.payout_amount * 100) - totalCents) / 100 : null;
+  const shortfall = amountValid ? Math.max(0, requestedCents - totalCents) / 100 : null;
+  const excess = amountValid ? Math.max(0, totalCents - requestedCents) / 100 : null;
   let issue = null;
   if (!destinationConfigured || !amountValid) {
     issue = "A positive amount and payout destination are required to continue.";
-  } else if (!linkedEarnings.length || eligibleEarnings.length !== linkedEarnings.length || shortfall > 0) {
-    issue = "Linked available earnings must cover the payout and match its provider and currency.";
+  } else if (providerAccountStatus !== PROVIDER_ACCOUNT_STATUSES.ACTIVE) {
+    issue = "An active provider account is required to continue.";
+  } else if (eligibleEarnings.length !== linkedEarnings.length) {
+    issue = "Linked earnings must be available, have a positive amount, and match the payout provider and currency.";
+  } else if (totalCents !== requestedCents) {
+    issue = "The eligible linked earnings must equal the requested amount.";
   }
-  return { destinationConfigured, eligibleLinkedTotal: totalCents / 100, shortfall, issue };
+  return { destinationConfigured, providerAccountStatus, eligibleLinkedTotal: totalCents / 100, shortfall, excess, issue };
 }
 
 async function reviewPayout({ id, action, reason, req }, {
   PayoutModel = Payout,
   EarningsModel = Earnings,
+  ProviderModel = Provider,
   auditLogger = recordAuditLog,
   transaction = (operation) => PayoutModel.db.transaction(operation)
 } = {}) {
@@ -168,7 +180,7 @@ async function reviewPayout({ id, action, reason, req }, {
     if (!payout) throw new AppError("Payout not found.", 404, "FINANCE_RECORD_NOT_FOUND");
     if (payout.payout_status !== from) throw statusChanged();
     if (action !== "reject") {
-      const { issue } = await getPayoutEligibility(payout, EarningsModel, session);
+      const { issue } = await getPayoutEligibility(payout, EarningsModel, ProviderModel, session);
       if (issue) throw new AppError(issue, 409, "PAYOUT_INELIGIBLE");
     }
 
@@ -178,6 +190,16 @@ async function reviewPayout({ id, action, reason, req }, {
     const result = await PayoutModel.updateOne({ _id: id, payout_status: from }, { $set: update }, { session, runValidators: true });
     if (result.modifiedCount !== 1) throw statusChanged();
 
+    let releasedEarningsCount;
+    if (action === "reject") {
+      const released = await EarningsModel.updateMany(
+        { payout_id: id, provider_id: payout.provider_id, currency: payout.currency, earnings_status: EARNINGS_STATUSES.AVAILABLE },
+        { $set: { payout_id: null } },
+        { session }
+      );
+      releasedEarningsCount = released.modifiedCount;
+    }
+
     await auditLogger({
       req,
       session,
@@ -186,10 +208,14 @@ async function reviewPayout({ id, action, reason, req }, {
       resourceType: "Payout",
       resourceId: id,
       previousState: { payout_status: payout.payout_status },
-      newState: action === "reject" ? { payout_status: to } : update,
+      newState: action === "reject" ? { payout_status: to, released_earnings_count: releasedEarningsCount } : update,
       reason
     });
-    return { _id: id, payout_status: to };
+    return {
+      _id: id,
+      payout_status: to,
+      ...(action === "reject" && { released_earnings_count: releasedEarningsCount })
+    };
   });
 }
 

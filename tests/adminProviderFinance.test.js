@@ -4,6 +4,7 @@ const { once } = require("node:events");
 const { test } = require("node:test");
 const Payout = require("../src/models/Payout");
 const Earnings = require("../src/models/Earnings");
+const Provider = require("../src/models/Provider");
 const User = require("../src/models/User");
 const AuditLog = require("../src/models/AuditLog");
 const { signAccessToken } = require("../src/utils/authUtils");
@@ -17,6 +18,10 @@ test("admin finance routes protect payout and earnings records and return report
 
   const recordId = "507f1f77bcf86cd799439011";
   const providerId = "507f1f77bcf86cd799439012";
+  t.mock.method(Provider, "findById", (id) => {
+    assert.equal(id, providerId);
+    return { lean: async () => ({ account_status: "Active" }) };
+  });
   const payout = { _id: recordId, provider_id: providerId, payout_reference: "P-1", payout_status: "Pending", payout_amount: 500, currency: "LKR", destination_ref: "private-destination" };
   const earning = { _id: recordId, provider_id: providerId, payout_id: recordId, earnings_status: "Available", earnings_amount: 400, currency: "LKR", commission_amount: 100 };
   let payoutSort;
@@ -97,6 +102,7 @@ test("admin finance routes protect payout and earnings records and return report
     assert.equal(data.destination_ref, undefined);
     if (path === "payouts") {
       assert.equal(data.eligibility.destinationConfigured, true);
+      assert.equal(data.eligibility.providerAccountStatus, "Active");
       assert.equal(data.eligibility.eligibleLinkedTotal, 450);
       assert.equal(data.eligibility.shortfall, 50);
       assert.ok(data.eligibility.issue);
@@ -142,14 +148,27 @@ test("admin payout reviews validate eligibility and record one atomic decision",
   const auditEntries = [];
   let payout = { _id: id, provider_id: providerId, payout_amount: 500, currency: "LKR", payout_status: "Pending", destination_ref: "private-destination" };
   let earningsAmount = 400;
+  let providerStatus = "Active";
+  let linkedEarnings = [
+    { payout_id: id, provider_id: providerId, currency: "LKR", earnings_status: "Available" },
+    { payout_id: id, provider_id: providerId, currency: "LKR", earnings_status: "Paid Out" }
+  ];
   let failAudit = false;
   t.mock.method(User, "findById", async (actorId) => actorId === admin._id ? admin : customer);
+  t.mock.method(Provider, "findById", (recordId, fields, options) => {
+    assert.equal(recordId, providerId);
+    assert.equal(fields, "account_status");
+    assert.equal(options.session, session);
+    return { lean: async () => ({ account_status: providerStatus }) };
+  });
   t.mock.method(Payout.db, "transaction", async (callback) => {
     const original = payout;
+    const originalEarnings = linkedEarnings;
     try {
       return await callback(session);
     } catch (error) {
       payout = original;
+      linkedEarnings = originalEarnings;
       throw error;
     }
   });
@@ -169,6 +188,18 @@ test("admin payout reviews validate eligibility and record one atomic decision",
     assert.deepEqual(filter, { payout_id: id });
     assert.equal(options.session, session);
     return { select: () => ({ lean: async () => [{ provider_id: providerId, currency: "LKR", earnings_status: "Available", earnings_amount: earningsAmount }] }) };
+  });
+  t.mock.method(Earnings, "updateMany", async (filter, { $set }, options) => {
+    assert.equal(options.session, session);
+    assert.deepEqual(filter, { payout_id: id, provider_id: providerId, currency: "LKR", earnings_status: "Available" });
+    assert.deepEqual($set, { payout_id: null });
+    let modifiedCount = 0;
+    linkedEarnings = linkedEarnings.map((earning) => {
+      if (!Object.entries(filter).every(([key, value]) => earning[key] === value)) return earning;
+      modifiedCount++;
+      return { ...earning, ...$set };
+    });
+    return { modifiedCount };
   });
   t.mock.method(AuditLog, "create", async ([entry], options) => {
     assert.equal(options.session, session);
@@ -195,6 +226,11 @@ test("admin payout reviews validate eligibility and record one atomic decision",
   assert.equal(payout.payout_status, "Pending");
   assert.equal(auditEntries.length, 0);
 
+  earningsAmount = 550;
+  const excess = await decide({ action: "submit_for_approval" }, admin);
+  assert.equal(excess.status, 409);
+  assert.equal((await excess.json()).code, "PAYOUT_INELIGIBLE");
+  assert.equal(payout.payout_status, "Pending");
   earningsAmount = 500;
   const submitted = await decide({ action: "submit_for_approval" }, admin);
   assert.equal(submitted.status, 200);
@@ -205,6 +241,12 @@ test("admin payout reviews validate eligibility and record one atomic decision",
   assert.equal((await decide({ action: "submit_for_approval" }, admin)).status, 409);
   assert.equal(payout.payout_status, "Awaiting Approval");
 
+  providerStatus = "Suspended";
+  const inactiveProvider = await decide({ action: "approve" }, admin);
+  assert.equal(inactiveProvider.status, 409);
+  assert.match((await inactiveProvider.json()).message, /active provider account/);
+  assert.equal(payout.payout_status, "Awaiting Approval");
+  providerStatus = "Active";
   const approved = await decide({ action: "approve" }, admin);
   assert.equal(approved.status, 200);
   assert.deepEqual((await approved.json()).data, { _id: id, payout_status: "Approved" });
@@ -219,10 +261,17 @@ test("admin payout reviews validate eligibility and record one atomic decision",
   assert.equal((await decide({ action: "reject", reason: "Payout verification failed" }, admin)).status, 500);
   assert.equal(payout.payout_status, "Awaiting Approval");
   assert.equal(payout.failure_reason, undefined);
+  assert.equal(linkedEarnings[0].payout_id, id);
   failAudit = false;
-  assert.equal((await decide({ action: "reject", reason: "Payout verification failed" }, admin)).status, 200);
+  const rejected = await decide({ action: "reject", reason: "Payout verification failed" }, admin);
+  assert.equal(rejected.status, 200);
+  assert.equal((await rejected.json()).data.released_earnings_count, 1);
   assert.equal(payout.payout_status, "Rejected");
   assert.equal(payout.failure_reason, "Payout verification failed");
   assert.equal(auditEntries[2].new_state.reason, "Payout verification failed");
   assert.equal(auditEntries[2].action, "PAYOUT_REJECTED");
+  assert.equal(auditEntries[2].new_state.released_earnings_count, 1);
+  assert.equal(linkedEarnings[0].payout_id, null);
+  assert.equal(linkedEarnings[1].payout_id, id);
+  assert.equal((await decide({ action: "reject", reason: "Try again" }, admin)).status, 409);
 });

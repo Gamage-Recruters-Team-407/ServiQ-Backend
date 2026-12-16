@@ -1,22 +1,21 @@
 const Payout = require("../models/Payout");
 const Earnings = require("../models/Earnings");
 const Provider = require("../models/Provider");
+const AppError = require("../utils/AppError");
 const {
   EARNINGS_STATUSES,
   PAYOUT_METHODS,
-  PAYOUT_STATUSES
+  PAYOUT_STATUSES,
+  PROVIDER_ACCOUNT_STATUSES
 } = require("../constants/enums");
 
 const MIN_PAYOUT_AMOUNT = 500;
 
 function normalizePayoutMethod(input) {
-  if (!input) return PAYOUT_METHODS.BANK_TRANSFER;
+  if (!input || input === "Configured payout method") return PAYOUT_METHODS.BANK_TRANSFER;
   const allowed = Object.values(PAYOUT_METHODS);
   if (allowed.includes(input)) return input;
-  if (typeof input === "string" && input.toLowerCase().includes("bank")) {
-    return PAYOUT_METHODS.BANK_TRANSFER;
-  }
-  throw new Error(`Unsupported payout method: ${input}`);
+  throw new AppError("Unsupported payout method.", 400, "INVALID_PAYOUT_METHOD");
 }
 
 function getEarningStatus(doc) {
@@ -27,22 +26,7 @@ function getEarningAmount(doc) {
   return Number(doc?.net_earnings ?? doc?.earnings_amount ?? doc?.amount ?? 0) || 0;
 }
 
-function setEarningStatusAndLink(doc, nextStatus, payoutId = null) {
-  if ("earnings_status" in doc || doc.earnings_status !== undefined) {
-    doc.earnings_status = nextStatus;
-  }
-  if ("status" in doc || doc.status !== undefined || doc.earnings_status === undefined) {
-    doc.status = nextStatus;
-  }
-  if (payoutId) {
-    doc.payout_id = payoutId;
-  }
-}
-
-function resolveProviderDestination(provider, payload = {}) {
-  if (payload.destination_ref) {
-    return String(payload.destination_ref).trim();
-  }
+function resolveProviderDestination(provider) {
   if (!provider || typeof provider !== "object") {
     return null;
   }
@@ -72,6 +56,20 @@ function resolveProviderDestination(provider, payload = {}) {
     provider.destination_ref ||
     null
   );
+}
+
+function availableEarningsFilter(providerId) {
+  return {
+    provider_id: providerId,
+    earnings_status: EARNINGS_STATUSES.AVAILABLE,
+    payout_id: null,
+    currency: "LKR",
+    earnings_amount: { $gte: 0.01 }
+  };
+}
+
+function earningCents(earning) {
+  return Math.round(earning.earnings_amount * 100);
 }
 
 function getDateRangeStart(dateRange) {
@@ -104,8 +102,7 @@ async function getProviderEarningsSummary(providerId) {
     const status = getEarningStatus(doc);
     result.totalRecordedEarnings += amount;
 
-    if (status === EARNINGS_STATUSES.AVAILABLE) {
-      result.availableForPayout += amount;
+    if (doc.earnings_status === EARNINGS_STATUSES.AVAILABLE && !doc.payout_id && doc.currency === "LKR" && doc.earnings_amount >= 0.01) {
       result.availableDocs.push(doc);
     } else if (status === EARNINGS_STATUSES.PAID_OUT) {
       result.successfullyPaid += amount;
@@ -121,25 +118,28 @@ async function getProviderEarningsSummary(providerId) {
     }
   }
 
+  result.availableForPayout = result.availableDocs.reduce((sum, earning) => sum + earningCents(earning), 0) / 100;
   return result;
 }
 
-async function getEligibility(providerId) {
+async function getEligibility(providerId, earnings) {
   const reasons = [];
   let provider = null;
 
   if (providerId) {
-    provider = await Provider.findById(providerId).lean().catch(() => null);
+    provider = await Provider.findById(providerId).lean();
   }
 
-  const earnings = await getProviderEarningsSummary(providerId);
+  const summary = earnings || await getProviderEarningsSummary(providerId);
   const destinationRef = resolveProviderDestination(provider);
 
-  if (provider && provider.account_status && provider.account_status !== "Active") {
-    reasons.push(`Provider account status is ${provider.account_status}.`);
+  if (provider?.account_status !== PROVIDER_ACCOUNT_STATUSES.ACTIVE) {
+    reasons.push("An active provider account is required for payout.");
   }
 
-  if (earnings.availableForPayout < MIN_PAYOUT_AMOUNT) {
+  if (!destinationRef) reasons.push("Configure a payout destination before requesting a payout.");
+
+  if (summary.availableForPayout < MIN_PAYOUT_AMOUNT) {
     reasons.push(
       `Minimum payout amount is LKR ${MIN_PAYOUT_AMOUNT.toLocaleString()}.`
     );
@@ -148,16 +148,26 @@ async function getEligibility(providerId) {
   return {
     eligible: reasons.length === 0,
     minPayoutAmount: MIN_PAYOUT_AMOUNT,
-    availableForPayout: earnings.availableForPayout,
+    availableForPayout: summary.availableForPayout,
+    partialPayoutsAllowed: false,
     destinationConfigured: Boolean(destinationRef),
-    destinationRef,
+    destinationRef: maskDestination(destinationRef),
     reasons
   };
 }
 
+function maskDestination(value) {
+  const reference = String(value ?? "").trim();
+  return reference ? `•••• ${reference.length > 4 ? reference.slice(-4) : ""}`.trim() : null;
+}
+
+function presentPayout(record) {
+  return { ...record, destination_ref: maskDestination(record.destination_ref) };
+}
+
 async function getDashboard(providerId, months = 6) {
   const earnings = await getProviderEarningsSummary(providerId);
-  const eligibility = await getEligibility(providerId);
+  const eligibility = await getEligibility(providerId, earnings);
 
   const payouts = providerId
     ? await Payout.find({ provider_id: providerId }).sort({ created_at: -1 }).lean()
@@ -226,99 +236,61 @@ async function getDashboard(providerId, months = 6) {
     },
     eligibility,
     activity,
-    recentPayouts: payouts.slice(0, 5)
+    recentPayouts: payouts.slice(0, 5).map(presentPayout)
   };
 }
 
 async function requestPayout(providerId, payload = {}) {
-  const amount = Number(payload.payout_amount);
-  if (!providerId) {
-    throw new Error("Provider ID is required to request a payout.");
+  if (!providerId) throw new AppError("Provider profile is required.", 403, "PAYOUT_PROVIDER_REQUIRED");
+  const amount = Number(payload?.payout_amount);
+  const requestedCents = Math.round(amount * 100);
+  const currency = String(payload?.currency || "LKR").trim().toUpperCase();
+  if (!Number.isSafeInteger(requestedCents) || requestedCents < MIN_PAYOUT_AMOUNT * 100 || amount !== requestedCents / 100 || currency !== "LKR") {
+    throw new AppError(`Enter an LKR payout amount of at least ${MIN_PAYOUT_AMOUNT} with up to two decimal places.`, 400, "INVALID_PAYOUT_AMOUNT");
   }
-  if (!Number.isFinite(amount) || amount <= 0) {
-    throw new Error("Payout amount must be a positive number.");
-  }
+  const method = normalizePayoutMethod(payload?.payout_method);
 
-  const provider = await Provider.findById(providerId).lean().catch(() => null);
-  const eligibility = await getEligibility(providerId);
-
-  if (!eligibility.eligible) {
-    throw new Error(eligibility.reasons[0] || "Provider is not eligible for payout.");
-  }
-  if (amount < MIN_PAYOUT_AMOUNT) {
-    throw new Error(`Minimum payout amount is LKR ${MIN_PAYOUT_AMOUNT}.`);
-  }
-  if (amount > eligibility.availableForPayout) {
-    throw new Error("Requested payout amount exceeds available balance.");
-  }
-
-  const method = normalizePayoutMethod(payload.payout_method);
-  const destinationRef = resolveProviderDestination(provider, payload);
-
-  const created = await Payout.create({
-    provider_id: providerId,
-    payout_amount: amount,
-    currency: String(payload.currency || "LKR").toUpperCase(),
-    payout_method: method,
-    destination_ref: destinationRef,
-    payout_status: PAYOUT_STATUSES.PENDING,
-    initiated_at: new Date()
-  });
-
-  let remaining = amount;
-  const availableDocs = await Earnings.find({
-    provider_id: providerId,
-    $or: [
-      { earnings_status: EARNINGS_STATUSES.AVAILABLE },
-      { status: EARNINGS_STATUSES.AVAILABLE }
-    ]
-  }).sort({ created_at: 1 });
-
-  for (const doc of availableDocs) {
-    if (remaining <= 0) break;
-    const docAmt = getEarningAmount(doc);
-    if (docAmt <= 0) continue;
-
-    if (docAmt <= remaining) {
-      setEarningStatusAndLink(doc, EARNINGS_STATUSES.PAID_OUT, created._id);
-      await doc.save();
-      remaining -= docAmt;
-    } else {
-      const leftover = docAmt - remaining;
-      if (doc.net_earnings != null) doc.net_earnings = leftover;
-      if (doc.earnings_amount != null) doc.earnings_amount = leftover;
-      if (doc.amount != null && doc.earnings_amount == null && doc.net_earnings == null) {
-        doc.amount = leftover;
-      }
-      await doc.save();
-
-      const splitPayload = {
-        provider_id: providerId,
-        booking_id: doc.booking_id,
-        earnings_amount: remaining,
-        net_earnings: remaining,
-        payout_id: created._id,
-        created_at: doc.created_at || new Date(),
-        updated_at: new Date()
-      };
-      if ("earnings_status" in doc || doc.earnings_status !== undefined) {
-        splitPayload.earnings_status = EARNINGS_STATUSES.PAID_OUT;
-      }
-      if ("status" in doc || doc.status !== undefined || splitPayload.earnings_status === undefined) {
-        splitPayload.status = EARNINGS_STATUSES.PAID_OUT;
-      }
-
-      await Earnings.create(splitPayload);
-      remaining = 0;
+  return Payout.db.transaction(async (session) => {
+    const provider = await Provider.findById(providerId, null, { session }).lean();
+    if (provider?.account_status !== PROVIDER_ACCOUNT_STATUSES.ACTIVE) {
+      throw new AppError("An active provider account is required for payout.", 403, "PAYOUT_PROVIDER_INACTIVE");
     }
-  }
+    const destinationRef = resolveProviderDestination(provider);
+    if (!destinationRef) {
+      throw new AppError("Configure a payout destination before requesting a payout.", 409, "PAYOUT_DESTINATION_REQUIRED");
+    }
 
-  return created;
+    const filter = availableEarningsFilter(providerId);
+    const earnings = await Earnings.find(filter, "_id earnings_amount", { session }).lean();
+    const availableCents = earnings.reduce((sum, earning) => sum + earningCents(earning), 0);
+    if (requestedCents !== availableCents) {
+      throw new AppError("Request the full available balance. Refresh the balance if it has changed.", 409, "PAYOUT_BALANCE_CHANGED");
+    }
+
+    const [created] = await Payout.create([{
+      provider_id: providerId,
+      payout_amount: amount,
+      currency,
+      payout_method: method,
+      destination_ref: destinationRef,
+      payout_status: PAYOUT_STATUSES.AWAITING_APPROVAL
+    }], { session });
+
+    const reserved = await Earnings.updateMany(
+      { ...filter, _id: { $in: earnings.map((earning) => earning._id) } },
+      { $set: { payout_id: created._id } },
+      { session }
+    );
+    if (reserved.modifiedCount !== earnings.length) {
+      throw new AppError("Available earnings changed. Refresh the balance and try again.", 409, "PAYOUT_BALANCE_CHANGED");
+    }
+    return presentPayout(created.toObject());
+  });
 }
 
 async function getPayoutHistory(providerId, filters = {}) {
-  const query = {};
-  if (providerId) query.provider_id = providerId;
+  if (!providerId) throw new AppError("Provider profile is required.", 403, "PAYOUT_PROVIDER_REQUIRED");
+  const query = { provider_id: providerId };
   if (filters.status && filters.status !== "All Statuses") {
     query.payout_status = filters.status;
   }
@@ -360,7 +332,7 @@ async function getPayoutHistory(providerId, filters = {}) {
   ).length;
 
   return {
-    items,
+    items: items.map(presentPayout),
     summary: {
       totalSuccessful,
       currentlyProcessing,
@@ -369,15 +341,17 @@ async function getPayoutHistory(providerId, filters = {}) {
   };
 }
 
-async function getPayoutById(payoutId, providerId = null) {
-  const filter = providerId ? { _id: payoutId, provider_id: providerId } : { _id: payoutId };
-  const payout = await Payout.findOne(filter).lean().catch(() => null);
+async function getPayoutById(payoutId, providerId) {
+  if (!providerId) throw new AppError("Provider profile is required.", 403, "PAYOUT_PROVIDER_REQUIRED");
+  if (!/^[0-9a-f]{24}$/i.test(payoutId)) return null;
+  const payout = await Payout.findOne({ _id: payoutId, provider_id: providerId }).lean();
   if (!payout) return null;
 
-  const relatedEarnings = await Earnings.find({ payout_id: payout._id }).lean().catch(() => []);
+  const relatedEarnings = await Earnings.find({ payout_id: payout._id, provider_id: providerId })
+    .select("booking_id earnings_amount currency earnings_status").lean();
 
   return {
-    payout,
+    payout: presentPayout(payout),
     relatedEarnings,
     timeline: [
       {
