@@ -5,8 +5,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const { createBookingService } = require("../src/services/bookingService");
-const { createMockStore } = require("../src/services/bookingStore.mock");
-const { createMockAdapters, MOCK_IDS } = require("../src/integrations/bookingOwnerAdapters.mock");
+const { createMockStore } = require("./bookingHelpers/bookingStore.mock");
+const { createMockAdapters, MOCK_IDS } = require("./bookingHelpers/bookingOwnerAdapters.mock");
 
 const NOW = Date.parse("2026-12-01T08:00:00Z");
 const HOUR = 3600 * 1000;

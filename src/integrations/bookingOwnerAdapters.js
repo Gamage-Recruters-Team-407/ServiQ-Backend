@@ -1,5 +1,5 @@
 // REAL ADAPTERS: How the booking module reads other modules' data and sends notifications.
-// Same function names as bookingOwnerAdapters.mock.js (the mock is still used by the tests).
+// The booking unit tests use a test-only copy with the same function names (tests/bookingHelpers/bookingOwnerAdapters.mock.js).
 // Privacy rule: only the fields the booking module needs are read (.select).
 // Email, phone, address and other personal data are never read here.
 const Service = require("../models/Service");

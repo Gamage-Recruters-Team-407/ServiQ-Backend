@@ -1,6 +1,5 @@
 // MONGOOSE STORE: Saves bookings and status history in MongoDB (Atlas).
-// It has the same functions as bookingStore.mock.js, so bookingService can use either one.
-// The mock store is still used by the tests.
+// The booking unit tests use an in-memory test store with the same functions (tests/bookingHelpers/bookingStore.mock.js).
 const mongoose = require("mongoose");
 const Booking = require("../models/Booking");
 const BookingStatusHistory = require("../models/BookingStatusHistory");
