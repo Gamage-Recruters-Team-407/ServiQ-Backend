@@ -4,7 +4,14 @@ const Provider = require("../models/Provider");
 const User = require("../models/User");
 const AppError = require("../utils/AppError");
 const { recordAuditLog } = require("../utils/auditLogger");
-const { PAYOUT_STATUSES, EARNINGS_STATUSES, PROVIDER_ACCOUNT_STATUSES, AUDIT_EVENT_TYPES } = require("../constants/enums");
+const { getDefaultService, notifySafely } = require("./notification.service");
+const {
+  PAYOUT_STATUSES,
+  EARNINGS_STATUSES,
+  PROVIDER_ACCOUNT_STATUSES,
+  AUDIT_EVENT_TYPES,
+  NOTIFICATION_EVENT_TYPES
+} = require("../constants/enums");
 
 const PAYOUT_SUMMARY_STATUSES = [
   PAYOUT_STATUSES.PENDING,
@@ -166,6 +173,7 @@ async function reviewPayout({ id, action, reason, req }, {
   EarningsModel = Earnings,
   ProviderModel = Provider,
   auditLogger = recordAuditLog,
+  notificationService = getDefaultService(),
   transaction = (operation) => PayoutModel.db.transaction(operation)
 } = {}) {
   const actorId = req.user._id ?? req.user.id;
@@ -175,9 +183,11 @@ async function reviewPayout({ id, action, reason, req }, {
   const { from, to, auditAction } = PAYOUT_REVIEW_ACTIONS[action];
   const statusChanged = () => new AppError(`This payout is no longer ${from}.`, 409, "PAYOUT_STATUS_CHANGED");
 
-  return transaction(async (session) => {
+  let affectedProviderId;
+  const result = await transaction(async (session) => {
     const payout = await PayoutModel.findById(id, "payout_status provider_id payout_amount currency destination_ref", { session }).lean();
     if (!payout) throw new AppError("Payout not found.", 404, "FINANCE_RECORD_NOT_FOUND");
+    affectedProviderId = payout.provider_id;
     if (payout.payout_status !== from) throw statusChanged();
     if (action !== "reject") {
       const { issue } = await getPayoutEligibility(payout, EarningsModel, ProviderModel, session);
@@ -217,6 +227,25 @@ async function reviewPayout({ id, action, reason, req }, {
       ...(action === "reject" && { released_earnings_count: releasedEarningsCount })
     };
   });
+
+  await notifySafely(async () => {
+    const providerQuery = ProviderModel.findById(affectedProviderId);
+    const provider = await (typeof providerQuery?.lean === "function"
+      ? providerQuery.lean()
+      : providerQuery);
+    const approved = result.payout_status === PAYOUT_STATUSES.APPROVED;
+    return {
+      recipientId: provider?.user_id,
+      eventType: NOTIFICATION_EVENT_TYPES.PAYOUT_UPDATE,
+      relatedRecordId: String(result._id),
+      title: approved ? "Payout request approved" : "Payout request rejected",
+      message: approved
+        ? "Your payout request was approved and is awaiting processing."
+        : "Your payout request was rejected."
+    };
+  }, "payout", notificationService);
+
+  return result;
 }
 
 module.exports = { listFinanceRecords, getFinanceRecord, reviewPayout };

@@ -12,10 +12,12 @@ const {
   PROVIDER_ACCOUNT_STATUSES,
   PROVIDER_VERIFICATION_STATUSES,
   AUDIT_EVENT_TYPES,
-  AUDIT_OUTCOMES
+  AUDIT_OUTCOMES,
+  NOTIFICATION_EVENT_TYPES
 } = require("../constants/enums");
 const AppError = require("../utils/AppError");
 const { recordAuditLog } = require("../utils/auditLogger");
+const { getDefaultService, notifySafely } = require("./notification.service");
 
 function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -28,7 +30,8 @@ function getDefaultDeps(deps = {}) {
     Booking: deps.Booking || Booking,
     Provider: deps.Provider || Provider,
     AuditLog: deps.AuditLog || AuditLog,
-    auditLogger: deps.auditLogger || recordAuditLog
+    auditLogger: deps.auditLogger || recordAuditLog,
+    notificationService: deps.notificationService || getDefaultService()
   };
 }
 
@@ -130,7 +133,8 @@ async function updateUserStatus({ userId, status, reason, req }, deps) {
     Customer: CustomerModel,
     Provider: ProviderModel,
     AuditLog: AuditModel,
-    auditLogger
+    auditLogger,
+    notificationService
   } = getDefaultDeps(deps);
 
   const actorId = req?.user?.id ?? req?.user?._id ?? null;
@@ -139,7 +143,8 @@ async function updateUserStatus({ userId, status, reason, req }, deps) {
   }
 
   const transact = deps?.transaction || ((operation) => UserModel.db.transaction(operation));
-  return transact(async (session) => {
+  let statusChanged = false;
+  const updatedUser = await transact(async (session) => {
     const user = await UserModel.findById(userId, "-password", { session });
     if (!user) {
       throw new AppError("User not found", 404);
@@ -154,6 +159,7 @@ async function updateUserStatus({ userId, status, reason, req }, deps) {
 
     const previousStatus = user.account_status;
     if (previousStatus !== status) {
+      statusChanged = true;
       user.account_status = status;
       await user.save({ session });
     }
@@ -165,6 +171,7 @@ async function updateUserStatus({ userId, status, reason, req }, deps) {
     } else if (user.user_role === USER_ROLES.PROVIDER && Object.values(PROVIDER_ACCOUNT_STATUSES).includes(status)) {
       linkedProfile = await ProviderModel.findOneAndUpdate(profileFilter, { account_status: status }, { session });
     }
+    if (linkedProfile) statusChanged = true;
 
     if (previousStatus === status && !linkedProfile) return user;
 
@@ -188,6 +195,17 @@ async function updateUserStatus({ userId, status, reason, req }, deps) {
 
     return user;
   });
+
+  if (statusChanged) {
+    await notifySafely({
+      recipientId: updatedUser._id,
+      eventType: NOTIFICATION_EVENT_TYPES.OTHER,
+      relatedRecordId: String(updatedUser._id),
+      title: "Account status updated",
+      message: `Your account status was updated to ${status}.`
+    }, "account", notificationService);
+  }
+  return updatedUser;
 }
 
 /**
@@ -202,7 +220,8 @@ async function reviewProviderVerification(
     User: UserModel,
     Provider: ProviderModel,
     AuditLog: AuditModel,
-    auditLogger
+    auditLogger,
+    notificationService
   } = getDefaultDeps(deps);
 
   let provider = await ProviderModel.findById(providerId);
@@ -273,6 +292,19 @@ async function reviewProviderVerification(
     },
     AuditModel
   );
+
+  if (
+    previousState.verification_status !== provider.verification_status ||
+    previousState.account_status !== provider.account_status
+  ) {
+    await notifySafely({
+      recipientId: provider.user_id,
+      eventType: NOTIFICATION_EVENT_TYPES.OTHER,
+      relatedRecordId: String(provider._id),
+      title: "Provider verification updated",
+      message: `Your provider verification status is now ${provider.verification_status}.`
+    }, "account", notificationService);
+  }
 
   return provider;
 }

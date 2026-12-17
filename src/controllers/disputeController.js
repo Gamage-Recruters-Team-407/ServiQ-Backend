@@ -14,8 +14,30 @@ const {
   USER_ROLES,
   DISPUTE_STATUSES,
   DISPUTE_CATEGORIES,
-  DISPUTE_RESOLUTION_OUTCOMES
+  DISPUTE_RESOLUTION_OUTCOMES,
+  NOTIFICATION_EVENT_TYPES
 } = require("../constants/enums");
+const { notifySafely } = require("../services/notification.service");
+
+async function notifyDisputeParty(profileModel, profileId, dispute, title, message) {
+  await notifySafely(async () => {
+    const profile = await profileModel.findById(profileId).select("user_id").lean();
+    return {
+      recipientId: profile?.user_id,
+      eventType: NOTIFICATION_EVENT_TYPES.DISPUTE_UPDATE,
+      relatedRecordId: String(dispute._id),
+      title,
+      message
+    };
+  }, "dispute");
+}
+
+async function notifyDisputeParties(dispute, title, message) {
+  await Promise.all([
+    notifyDisputeParty(Customer, dispute.customer_id, dispute, title, message),
+    notifyDisputeParty(Provider, dispute.provider_id, dispute, title, message)
+  ]);
+}
 
 const isAdmin = (user) =>
   user?.user_role === USER_ROLES.ADMIN;
@@ -147,6 +169,18 @@ exports.createDispute = async (req, res, next) => {
         description: "Dispute submitted successfully."
       }]
     });
+
+    const recipientModel = req.user.user_role === USER_ROLES.CUSTOMER ? Provider : Customer;
+    const recipientProfileId = req.user.user_role === USER_ROLES.CUSTOMER
+      ? dispute.provider_id
+      : dispute.customer_id;
+    await notifyDisputeParty(
+      recipientModel,
+      recipientProfileId,
+      dispute,
+      "A dispute was opened",
+      "A dispute was submitted for a booking you are involved in."
+    );
 
     return res.status(201).json({
       success: true,
@@ -532,6 +566,13 @@ exports.updateDisputeStatus = async (req, res, next) => {
     );
 
     await dispute.save();
+    await notifyDisputeParties(
+      dispute,
+      status === DISPUTE_STATUSES.RESOLVED ? "Dispute resolved" : "Dispute status updated",
+      status === DISPUTE_STATUSES.RESOLVED
+        ? "A dispute you are involved in has been resolved."
+        : `The dispute status is now ${status}.`
+    );
 
     return res.status(200).json({
       success: true,
@@ -718,6 +759,11 @@ exports.resolveDispute = async (req, res, next) => {
     );
 
     await dispute.save();
+    await notifyDisputeParties(
+      dispute,
+      "Dispute resolved",
+      "A dispute you are involved in has been resolved."
+    );
 
     return res.status(200).json({
       success: true,
@@ -765,6 +811,11 @@ exports.closeDispute = async (req, res, next) => {
     );
 
     await dispute.save();
+    await notifyDisputeParties(
+      dispute,
+      "Dispute closed",
+      "A dispute you are involved in has been closed."
+    );
 
     return res.status(200).json({
       success: true,
@@ -838,6 +889,13 @@ exports.requestAdditionalInformation = async (req, res, next) => {
     );
 
     await dispute.save();
+    await notifySafely({
+      recipientId: recipientProfile.user_id,
+      eventType: NOTIFICATION_EVENT_TYPES.DISPUTE_UPDATE,
+      relatedRecordId: String(dispute._id),
+      title: "Additional information requested",
+      message: "Please review your dispute for an information request."
+    }, "dispute");
 
     return res.status(201).json({
       success: true,

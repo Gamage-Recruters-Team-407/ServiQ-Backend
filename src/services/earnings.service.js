@@ -16,6 +16,7 @@ const AppError = require("../utils/AppError");
 const { toCents, fromCents } = require("../utils/money");
 const { getPagination, buildPageMeta } = require("../utils/pagination");
 const { recordAuditLog } = require("../utils/auditLogger");
+const { getDefaultService, notifySafely } = require("./notification.service");
 const {
   USER_ROLES,
   PAYMENT_STATUSES,
@@ -28,7 +29,8 @@ const {
   DISPUTE_STATUSES,
   PAYOUT_STATUSES,
   AUDIT_EVENT_TYPES,
-  AUDIT_OUTCOMES
+  AUDIT_OUTCOMES,
+  NOTIFICATION_EVENT_TYPES
 } = require("../constants/enums");
 const {
   EARNINGS_STATUS_TRANSITIONS,
@@ -151,8 +153,19 @@ function createEarningsService({
   PayoutModel = Payout,
   CustomerModel = Customer,
   UserModel = User,
-  auditLogger = recordAuditLog
+  auditLogger = recordAuditLog,
+  notificationService = getDefaultService()
 } = {}) {
+  async function notifyEarningsUpdate(recipientId, earning, title, message) {
+    await notifySafely(async () => ({
+      recipientId: typeof recipientId === "function" ? await recipientId() : recipientId,
+      eventType: NOTIFICATION_EVENT_TYPES.EARNINGS_UPDATE,
+      relatedRecordId: String(earning._id),
+      title,
+      message
+    }), "earnings", notificationService);
+  }
+
   async function resolveProviderForRequest(providerIdParam, user) {
     if (!user) {
       throw new AppError("Authentication required.", 401, "UNAUTHENTICATED");
@@ -563,6 +576,13 @@ function createEarningsService({
       }).catch(() => {});
     }
 
+    await notifyEarningsUpdate(
+      provider.user_id,
+      created,
+      "Earnings recorded",
+      "New earnings were recorded from a successful payment."
+    );
+
     const [hydrated] = await hydrateEarningsDocs([created]);
     return { earnings: hydrated, already_exists: false };
   }
@@ -666,6 +686,16 @@ function createEarningsService({
         if (targetStatus !== earning.earnings_status) {
           earning.earnings_status = targetStatus;
           await earning.save();
+          await notifySafely(async () => {
+            const provider = await ProviderModel.findById(providerId);
+            return {
+              recipientId: provider?.user_id,
+              eventType: NOTIFICATION_EVENT_TYPES.EARNINGS_UPDATE,
+              relatedRecordId: String(earning._id),
+              title: "Earnings status updated",
+              message: `Your earnings status is now ${targetStatus}.`
+            };
+          }, "earnings", notificationService);
           updatedCount += 1;
         }
       }
@@ -1197,6 +1227,13 @@ function createEarningsService({
       outcome: AUDIT_OUTCOMES.SUCCESS
     }).catch(() => {});
 
+    await notifyEarningsUpdate(
+      async () => (await ProviderModel.findById(earning.provider_id))?.user_id,
+      earning,
+      "Earnings status updated",
+      `Your earnings status is now ${status}.`
+    );
+
     const [hydrated] = await hydrateEarningsDocs([earning]);
     return hydrated;
   }
@@ -1268,6 +1305,13 @@ function createEarningsService({
       },
       outcome: AUDIT_OUTCOMES.SUCCESS
     }).catch(() => {});
+
+    await notifyEarningsUpdate(
+      async () => (await ProviderModel.findById(earning.provider_id))?.user_id,
+      earning,
+      "Earnings adjusted",
+      "Your earnings record was updated."
+    );
 
     const [hydrated] = await hydrateEarningsDocs([earning]);
     return hydrated;

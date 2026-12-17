@@ -4,11 +4,32 @@ const Transaction = require("../models/Transaction");
 const Booking = require("../models/Booking");
 const BookingStatusHistory = require("../models/BookingStatusHistory");
 const { BOOKING_STATUSES } = require("../constants/enums");
+const User = require("../models/User");
 const { AppError, verifyAccessToken } = require("../utils/authUtils");
+const { USER_ROLES, NOTIFICATION_EVENT_TYPES } = require("../constants/enums");
+const { getDefaultService } = require("../services/notification.service");
 const { sendPaymentConfirmationCodeEmail } = require("../integrations/emailService");
 
 function hashCode(code) {
   return crypto.createHash("sha256").update(String(code).trim()).digest("hex");
+}
+
+async function notifyCustomerOfConfirmedTransaction(transaction) {
+  try {
+    if (!transaction.user_id) return;
+    const user = await User.findById(transaction.user_id).select("user_role").lean();
+    if (user?.user_role !== USER_ROLES.CUSTOMER) return;
+
+    await getDefaultService().notify({
+      recipientId: transaction.user_id,
+      eventType: NOTIFICATION_EVENT_TYPES.PAYMENT_STATUS_CHANGE,
+      relatedRecordId: String(transaction._id),
+      title: "Transaction verified",
+      message: "Your transaction confirmation code was verified."
+    });
+  } catch (error) {
+    console.error("[transactions] notification failed:", error.message);
+  }
 }
 
 function generateSixDigitCode() {
@@ -253,10 +274,52 @@ async function confirmTransaction(req, res, next) {
       throw new AppError("Invalid confirmation code. Please check your email and try again.", 400, "INVALID_CODE");
     }
 
-    transaction.status = "Confirmed";
-    transaction.confirmed_at = new Date();
-    transaction.confirmation_code_hash = null;
-    await transaction.save();
+    const confirmedAt = new Date();
+    const confirmedTransaction = await Transaction.findOneAndUpdate(
+      {
+        _id: transaction._id,
+        status: "Pending Verification",
+        confirmation_code_hash: transaction.confirmation_code_hash
+      },
+      {
+        $set: {
+          status: "Confirmed",
+          confirmed_at: confirmedAt,
+          confirmation_code_hash: null
+        }
+      },
+      { new: true, runValidators: true }
+    );
+
+    if (!confirmedTransaction) {
+      const current = await Transaction.findOne(query).select(
+  "status transaction_reference booking_id booking_reference confirmed_at"
+);
+      if (!current) {
+        throw new AppError("Transaction not found.", 404, "TRANSACTION_NOT_FOUND");
+      }
+      if (current.status === "Confirmed") {
+        return res.status(200).json({
+          success: true,
+          message: "Transaction already confirmed.",
+          data: {
+  transaction_id: current._id,
+  transaction_reference: current.transaction_reference,
+  booking_id: current.booking_id,
+  booking_reference: current.booking_reference,
+  status: current.status,
+  confirmed_at: current.confirmed_at
+}
+        });
+      }
+      throw new AppError(
+        "Transaction status changed. Please retry confirmation.",
+        409,
+        "TRANSACTION_CONFIRMATION_CONFLICT"
+      );
+    }
+
+    await notifyCustomerOfConfirmedTransaction(confirmedTransaction);
 
     if (transaction.booking_id) {
       const bookingDoc = await Booking.findById(transaction.booking_id);
@@ -282,19 +345,19 @@ async function confirmTransaction(req, res, next) {
       success: true,
       message: "Transaction confirmed successfully.",
       data: {
-        transaction_id: transaction._id,
-        transaction_reference: transaction.transaction_reference,
-        booking_id: transaction.booking_id,
-        booking_reference: transaction.booking_reference,
-        customer_email: transaction.customer_email,
-        service_name: transaction.service_name,
-        provider_name: transaction.provider_name,
-        amount: transaction.amount,
-        currency: transaction.currency,
-        card_brand: transaction.card_brand,
-        card_last4: transaction.card_last4,
-        status: transaction.status,
-        confirmed_at: transaction.confirmed_at
+        transaction_id: confirmedTransaction._id,
+        transaction_reference: confirmedTransaction.transaction_reference,
+        booking_id: confirmedTransaction.booking_id,
+        booking_reference: confirmedTransaction.booking_reference,
+        customer_email: confirmedTransaction.customer_email,
+        service_name: confirmedTransaction.service_name,
+        provider_name: confirmedTransaction.provider_name,
+        amount: confirmedTransaction.amount,
+        currency: confirmedTransaction.currency,
+        card_brand: confirmedTransaction.card_brand,
+        card_last4: confirmedTransaction.card_last4,
+        status: confirmedTransaction.status,
+        confirmed_at: confirmedTransaction.confirmed_at
       }
     });
   } catch (err) {

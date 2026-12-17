@@ -24,6 +24,7 @@ const {
   USER_STATUSES,
   PROVIDER_VERIFICATION_STATUSES,
   PROVIDER_ACCOUNT_STATUSES,
+  NOTIFICATION_EVENT_TYPES,
   AUDIT_EVENT_TYPES,
   AUDIT_OUTCOMES
 } = require("../src/constants/enums");
@@ -313,6 +314,7 @@ describe("Admin User & Provider Controls Service", () => {
     let saved = false;
     let syncedCustomerUpdate = null;
     let auditParams = null;
+    const notifications = [];
 
     const fakeUser = {
       _id: "user-123",
@@ -341,7 +343,8 @@ describe("Admin User & Provider Controls Service", () => {
       Provider: {},
       auditLogger: async (params) => {
         auditParams = params;
-      }
+      },
+      notificationService: { notify: async (payload) => notifications.push(payload) }
     };
 
     const updated = await updateUserStatus(
@@ -367,6 +370,10 @@ describe("Admin User & Provider Controls Service", () => {
       account_status: USER_STATUSES.SUSPENDED,
       reason: "Repeated no-shows"
     });
+    assert.equal(notifications.length, 1);
+    assert.equal(notifications[0].recipientId, fakeUser._id);
+    assert.equal(notifications[0].eventType, NOTIFICATION_EVENT_TYPES.OTHER);
+    assert.equal(notifications[0].relatedRecordId, fakeUser._id);
   });
 
   it("does not commit either status when the audit write fails", async () => {
@@ -409,6 +416,7 @@ describe("Admin User & Provider Controls Service", () => {
     let providerSaved = false;
     let userUpdateCall = null;
     let auditParams = null;
+    const notifications = [];
 
     const fakeProvider = {
       _id: "prov-1",
@@ -432,7 +440,8 @@ describe("Admin User & Provider Controls Service", () => {
       },
       auditLogger: async (params) => {
         auditParams = params;
-      }
+      },
+      notificationService: { notify: async (payload) => notifications.push(payload) }
     };
 
     const result = await reviewProviderVerification(
@@ -455,5 +464,9 @@ describe("Admin User & Provider Controls Service", () => {
       update: { account_status: PROVIDER_ACCOUNT_STATUSES.ACTIVE }
     });
     assert.equal(auditParams.action, "REVIEW_PROVIDER_VERIFICATION");
+    assert.equal(notifications.length, 1);
+    assert.equal(notifications[0].recipientId, fakeProvider.user_id);
+    assert.equal(notifications[0].eventType, NOTIFICATION_EVENT_TYPES.OTHER);
+    assert.equal(notifications[0].relatedRecordId, fakeProvider._id);
   });
 });

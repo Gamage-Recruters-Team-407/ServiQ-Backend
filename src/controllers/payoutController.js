@@ -1,6 +1,8 @@
 const Provider = require("../models/Provider");
 const payoutService = require("../services/payoutService");
 const AppError = require("../utils/AppError");
+const { notifySafely } = require("../services/notification.service");
+const { NOTIFICATION_EVENT_TYPES } = require("../constants/enums");
 
 async function resolveProviderId(req) {
   const userId = req.user?._id;
@@ -35,6 +37,19 @@ const payoutController = {
     try {
       const providerId = await resolveProviderId(req);
       const created = await payoutService.requestPayout(providerId, req.body || {});
+      await notifySafely(async () => {
+        const providerQuery = Provider.findById(providerId);
+        const provider = await (typeof providerQuery?.lean === "function"
+          ? providerQuery.lean()
+          : providerQuery);
+        return {
+          recipientId: provider?.user_id,
+          eventType: NOTIFICATION_EVENT_TYPES.PAYOUT_UPDATE,
+          relatedRecordId: String(created._id),
+          title: "Payout request submitted",
+          message: "Your payout request is awaiting approval."
+        };
+      }, "payout");
       return res.status(201).json({
         success: true,
         message: "Payout request submitted successfully.",

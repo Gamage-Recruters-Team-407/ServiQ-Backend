@@ -2,16 +2,69 @@ const mongoose = require("mongoose");
 const {
   Booking,
   Customer,
+  Notification,
   Provider,
   Schedule,
   ServiceCompletion
 } = require("../models");
 const {
   BOOKING_STATUSES,
+  CUSTOMER_STATUSES,
+  NOTIFICATION_CHANNELS,
+  NOTIFICATION_EVENT_TYPES,
   SERVICE_COMPLETION_STATUSES,
-  USER_ROLES
+  USER_ROLES,
 } = require("../constants/enums");
 const { isAllowedProgressTransition } = require("../services/serviceProgressRules");
+const { getDefaultService } = require("../services/notification.service");
+const { notifySafely } = require("../services/notification.service");
+const { createReviewDbAdapters } = require("../integrations/reviewDbAdapters");
+const {
+  createReviewEligibility,
+  ReviewEligibilityError
+} = require("../integrations/reviewEligibility");
+
+const checkReviewEligibility = createReviewEligibility(createReviewDbAdapters());
+
+async function notifySafe(payloadFactory) {
+  try {
+    const payload = await payloadFactory();
+    if (!payload?.recipientId) return;
+    await getDefaultService().notify(payload);
+  } catch (error) {
+    console.error("[service-progress] notification failed:", error.message);
+  }
+}
+
+async function notifyReviewRequest(customerProfileId, bookingId) {
+  await notifySafely(async () => {
+    const customer = await Customer.findById(customerProfileId).select("user_id").lean();
+    if (!customer?.user_id) return null;
+
+    try {
+      await checkReviewEligibility({ userId: customer.user_id, bookingId });
+    } catch (error) {
+      if (error instanceof ReviewEligibilityError) return null;
+      throw error;
+    }
+
+    const existing = await Notification.findOne({
+      recipient_id: customer.user_id,
+      event_type: NOTIFICATION_EVENT_TYPES.REVIEW_REQUEST,
+      related_record_id: String(bookingId),
+      channel: NOTIFICATION_CHANNELS.IN_APP
+    }).select("_id").lean();
+    if (existing) return null;
+
+    return {
+      recipientId: customer.user_id,
+      eventType: NOTIFICATION_EVENT_TYPES.REVIEW_REQUEST,
+      relatedRecordId: String(bookingId),
+      title: "Share your service review",
+      message: "Your service is complete. You can now submit a review."
+    };
+  }, "review");
+}
 
 function getUserName(user) {
   if (!user) return "Customer";
@@ -124,6 +177,8 @@ async function updateProgress(req, res) {
 
   const session = await mongoose.startSession();
   let updatedCompletion;
+  let notificationCustomerId;
+  let relatedBookingId;
   let failure;
   try {
     await session.withTransaction(async () => {
@@ -146,6 +201,8 @@ async function updateProgress(req, res) {
         return;
       }
 
+      notificationCustomerId = booking.customer_id;
+      relatedBookingId = String(booking._id);
       const now = new Date();
       const fieldsToSet = { current_status: status };
       if (status === SERVICE_COMPLETION_STATUSES.IN_PROGRESS) {
@@ -194,6 +251,31 @@ async function updateProgress(req, res) {
 
   if (failure) {
     return res.status(failure.status).json({ success: false, message: failure.message });
+  }
+
+  if (status === SERVICE_COMPLETION_STATUSES.IN_PROGRESS) {
+    await notifySafe(async () => {
+      const customer = await Customer.findById(notificationCustomerId).select("user_id").lean();
+      return {
+        recipientId: customer?.user_id,
+        eventType: NOTIFICATION_EVENT_TYPES.SCHEDULE_OR_SERVICE_UPDATE,
+        relatedRecordId: relatedBookingId,
+        title: "Service started",
+        message: "Your provider has started work on your service."
+      };
+    });
+  } else if (status === SERVICE_COMPLETION_STATUSES.COMPLETED) {
+    await notifySafe(async () => {
+      const customer = await Customer.findById(notificationCustomerId).select("user_id").lean();
+      return {
+        recipientId: customer?.user_id,
+        eventType: NOTIFICATION_EVENT_TYPES.SERVICE_COMPLETION,
+        relatedRecordId: relatedBookingId,
+        title: "Service completed",
+        message: "Your provider marked the service as complete. Please confirm completion."
+      };
+    });
+    await notifyReviewRequest(notificationCustomerId, relatedBookingId);
   }
 
   return res.status(200).json({
@@ -247,6 +329,17 @@ async function confirmCompletion(req, res) {
     }
     return res.status(409).json({ success: false, message: "The provider has not marked this service complete yet." });
   }
+
+  await notifySafe(async () => {
+    const provider = await Provider.findById(booking.provider_id).select("user_id").lean();
+    return {
+      recipientId: provider?.user_id,
+      eventType: NOTIFICATION_EVENT_TYPES.SERVICE_COMPLETION,
+      relatedRecordId: String(booking._id),
+      title: "Service completion confirmed",
+      message: "The customer confirmed service completion."
+    };
+  });
 
   return res.status(200).json({
     success: true,

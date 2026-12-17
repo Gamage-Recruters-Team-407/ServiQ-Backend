@@ -103,8 +103,10 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
   const presentOne = async (booking, actor) => (await present([booking], actor))[0];
 
   // The booking action must not fail even if the notification fails.
-  async function notifySafe(payload) {
+  async function notifySafe(payloadOrFactory) {
     try {
+      const payload = typeof payloadOrFactory === "function" ? await payloadOrFactory() : payloadOrFactory;
+      if (!payload?.recipientId) return;
       await adapters.notify(payload);
     } catch (err) {
       console.error("[booking] notification failed:", err.message);
@@ -284,21 +286,44 @@ function createBookingService({ store, adapters, now = () => Date.now() }) {
     }
 
     if (toStatus === S.ACCEPTED || toStatus === S.REJECTED) {
-      await notifySafe({
+      await notifySafe(async () => ({
         recipientId: await userIdOfCustomer(booking.customer_id),
         eventType: N.BOOKING_ACCEPTANCE_OR_REJECTION,
         relatedRecordId: booking._id,
         title: toStatus === S.ACCEPTED ? "Booking accepted" : "Booking rejected",
-        message: toStatus === S.ACCEPTED ? "Your booking request was accepted." : `Your booking request was rejected: ${reason}`,
-      });
+        message: toStatus === S.ACCEPTED ? "Your booking request was accepted." : "Your booking request was rejected.",
+      }));
+    } else if (toStatus === S.CONFIRMED) {
+      await notifySafe(async () => ({
+        recipientId: await userIdOfCustomer(booking.customer_id),
+        eventType: N.SCHEDULE_OR_SERVICE_UPDATE,
+        relatedRecordId: booking._id,
+        title: "Booking confirmed",
+        message: "Your booking has been confirmed.",
+      }));
     } else if (toStatus === S.CANCELLED && actor.type === "customer") {
-      await notifySafe({
+      await notifySafe(async () => ({
         recipientId: await userIdOfProvider(booking.provider_id),
         eventType: N.SCHEDULE_OR_SERVICE_UPDATE,
         relatedRecordId: booking._id,
         title: "Booking cancelled",
-        message: `The customer cancelled a booking: ${reason}`,
-      });
+        message: "The customer cancelled the booking.",
+      }));
+    } else if (toStatus === S.CANCELLED && actor.type === "admin") {
+      await notifySafe(async () => ({
+        recipientId: await userIdOfCustomer(booking.customer_id),
+        eventType: N.SCHEDULE_OR_SERVICE_UPDATE,
+        relatedRecordId: booking._id,
+        title: "Booking cancelled",
+        message: "Your booking was cancelled by ServiQ.",
+      }));
+      await notifySafe(async () => ({
+        recipientId: await userIdOfProvider(booking.provider_id),
+        eventType: N.SCHEDULE_OR_SERVICE_UPDATE,
+        relatedRecordId: booking._id,
+        title: "Booking cancelled",
+        message: "A booking assigned to you was cancelled by ServiQ.",
+      }));
     }
     return presentOne(updated, actor);
   }
