@@ -8,7 +8,8 @@ const Dispute = require("../src/models/Dispute");
 const Payment = require("../src/models/Payment");
 const Provider = require("../src/models/Provider");
 const disputeController = require("../src/controllers/disputeController");
-const { DISPUTE_CATEGORIES, USER_ROLES } = require("../src/constants/enums");
+const { DISPUTE_CATEGORIES, USER_ROLES, NOTIFICATION_EVENT_TYPES } = require("../src/constants/enums");
+const { getDefaultService } = require("../src/services/notification.service");
 
 it("allows both booking participants to raise separate disputes for one booking", async () => {
   const originalMethods = {
@@ -17,11 +18,17 @@ it("allows both booking participants to raise separate disputes for one booking"
     disputeCreate: Dispute.create,
     paymentFindOne: Payment.findOne,
     providerFindOne: Provider.findOne,
+    customerFindById: Customer.findById,
+    providerFindById: Provider.findById,
+    notification: getDefaultService().notify,
   };
   const bookingId = new mongoose.Types.ObjectId();
   const customerId = new mongoose.Types.ObjectId();
   const providerId = new mongoose.Types.ObjectId();
+  const customerUserId = new mongoose.Types.ObjectId();
+  const providerUserId = new mongoose.Types.ObjectId();
   const createdDisputes = [];
+  const notifications = [];
 
   Booking.findById = async () => ({
     _id: bookingId,
@@ -31,10 +38,17 @@ it("allows both booking participants to raise separate disputes for one booking"
   });
   Customer.findOne = async () => ({ _id: customerId });
   Provider.findOne = async () => ({ _id: providerId });
+  Customer.findById = () => ({ select() { return this; }, lean: async () => ({ _id: customerId, user_id: customerUserId }) });
+  Provider.findById = () => ({ select() { return this; }, lean: async () => ({ _id: providerId, user_id: providerUserId }) });
+  getDefaultService().notify = async (payload) => {
+    notifications.push(payload);
+    return payload;
+  };
   Payment.findOne = () => ({ sort: async () => null });
   Dispute.create = async (data) => {
-    createdDisputes.push(data);
-    return data;
+    const dispute = { ...data, _id: new mongoose.Types.ObjectId() };
+    createdDisputes.push(dispute);
+    return dispute;
   };
 
   const raiseAs = async (userRole) => {
@@ -80,12 +94,23 @@ it("allows both booking participants to raise separate disputes for one booking"
       [USER_ROLES.CUSTOMER, USER_ROLES.PROVIDER]
     );
     assert.ok(createdDisputes.every((dispute) => dispute.booking_id.equals(bookingId)));
+    assert.deepEqual(notifications.map(({ recipientId, eventType, relatedRecordId }) => ({
+      recipientId: String(recipientId),
+      eventType,
+      relatedRecordId
+    })), [
+      { recipientId: String(providerUserId), eventType: NOTIFICATION_EVENT_TYPES.DISPUTE_UPDATE, relatedRecordId: String(createdDisputes[0]._id) },
+      { recipientId: String(customerUserId), eventType: NOTIFICATION_EVENT_TYPES.DISPUTE_UPDATE, relatedRecordId: String(createdDisputes[1]._id) }
+    ]);
   } finally {
     Booking.findById = originalMethods.bookingFindById;
     Customer.findOne = originalMethods.customerFindOne;
     Dispute.create = originalMethods.disputeCreate;
     Payment.findOne = originalMethods.paymentFindOne;
     Provider.findOne = originalMethods.providerFindOne;
+    Customer.findById = originalMethods.customerFindById;
+    Provider.findById = originalMethods.providerFindById;
+    getDefaultService().notify = originalMethods.notification;
   }
 });
 

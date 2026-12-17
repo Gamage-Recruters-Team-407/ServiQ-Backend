@@ -6,11 +6,13 @@ const Provider = require("../models/Provider");
 const {
   USER_ROLES,
   USER_STATUSES,
-  PROVIDER_TYPES
+  PROVIDER_TYPES,
+  NOTIFICATION_EVENT_TYPES
 } = require("../constants/enums");
 const { AppError, signAccessToken } = require("../utils/authUtils");
 const { defaultResetStore } = require("./passwordResetStore");
 const { sendPasswordResetOtpEmail } = require("../integrations/emailService");
+const { notifySafely, getDefaultService } = require("./notification.service");
 
 const BCRYPT_ROUNDS = 12;
 
@@ -59,7 +61,8 @@ function createAuthService({
   comparePassword = (pw, hash) => bcrypt.compare(pw, hash),
   generateToken = signAccessToken,
   generateOtp = () => String(crypto.randomInt(100000, 1000000)),
-  sendResetOtpEmail = sendPasswordResetOtpEmail
+  sendResetOtpEmail = sendPasswordResetOtpEmail,
+  notificationService = getDefaultService()
 } = {}) {
   async function ensureRoleProfile(user, providerType) {
     if (user.user_role === USER_ROLES.CUSTOMER) {
@@ -134,6 +137,13 @@ function createAuthService({
     await ensureRoleProfile(user, input.provider_type);
 
     const token = generateToken(user);
+    await notifySafely({
+      recipientId: user._id,
+      eventType: NOTIFICATION_EVENT_TYPES.ACCOUNT_REGISTRATION,
+      relatedRecordId: String(user._id),
+      title: "Account created",
+      message: "Your ServiQ account was created successfully."
+    }, "account", notificationService);
     return {
       user: sanitizeUser(user),
       token

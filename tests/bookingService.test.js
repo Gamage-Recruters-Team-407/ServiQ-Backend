@@ -60,12 +60,16 @@ test("creating a booking writes the first status history record and notifies the
   assert.equal(adapters._notifications.length, 2);
   assert.equal(adapters._notifications[0].eventType, "Booking Request");
   assert.equal(adapters._notifications[0].title, "New booking request");
+  assert.equal(adapters._notifications[0].recipientId, "mock-provider-user");
+  assert.equal(adapters._notifications[0].relatedRecordId, b.id);
   assert.equal(adapters._notifications[1].eventType, "Booking Request");
   assert.equal(adapters._notifications[1].title, "Booking request sent");
+  assert.equal(adapters._notifications[1].recipientId, customer.userId);
+  assert.equal(adapters._notifications[1].relatedRecordId, b.id);
 });
 
 test("a provider cannot create a booking, and bad input is rejected", async () => {
-  const { svc } = setup();
+  const { svc, adapters } = setup();
   await rejects(svc.createBooking(provider, validInput()), 403, "FORBIDDEN");
   await rejects(svc.createBooking(customer, validInput({ slot: { start: "nope", end: "nope" } })), 400, "INVALID_SLOT");
   await rejects(svc.createBooking(customer, validInput({ slot: slot(-5) })), 400, "INVALID_SLOT");
@@ -77,6 +81,7 @@ test("a provider cannot create a booking, and bad input is rejected", async () =
     409,
     "PROVIDER_UNAVAILABLE"
   );
+  assert.equal(adapters._notifications.length, 0);
 });
 
 test("the same time slot cannot be booked twice, but a rejected booking frees it", async () => {
@@ -97,11 +102,15 @@ test("the provider accepts; then a second accept is refused (409)", async () => 
 });
 
 test("two simultaneous accepts: only one wins", async () => {
-  const { svc } = setup();
+  const { svc, adapters } = setup();
   const b = await svc.createBooking(customer, validInput());
   const results = await Promise.allSettled([svc.acceptBooking(provider, b.id), svc.acceptBooking(provider, b.id)]);
   assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
   assert.equal(results.filter((r) => r.status === "rejected").length, 1);
+  assert.equal(adapters._notifications.length, 3);
+  assert.equal(adapters._notifications[2].recipientId, "mock-customer-user");
+  assert.equal(adapters._notifications[2].eventType, "Booking Acceptance or Rejection");
+  assert.equal(adapters._notifications[2].relatedRecordId, b.id);
 });
 
 test("only the owner provider can answer, and customers cannot accept", async () => {
@@ -115,16 +124,24 @@ test("only the owner provider can answer, and customers cannot accept", async ()
 test("rejecting needs a reason; the reason is stored and the customer is notified", async () => {
   const { svc, adapters } = setup();
   const b = await svc.createBooking(customer, validInput());
+  const before = adapters._notifications.length;
   await rejects(svc.rejectBooking(provider, b.id, {}), 400, "REASON_REQUIRED");
+  assert.equal(adapters._notifications.length, before);
   const r = await svc.rejectBooking(provider, b.id, { reason: "Fully booked" });
   assert.equal(r.booking_status, "Rejected");
   assert.equal(r.rejection_reason, "Fully booked");
-  assert.ok(adapters._notifications.some((n) => n.eventType === "Booking Acceptance or Rejection"));
+  const notification = adapters._notifications[before];
+  assert.equal(notification.recipientId, "mock-customer-user");
+  assert.equal(notification.eventType, "Booking Acceptance or Rejection");
+  assert.equal(notification.title, "Booking rejected");
+  assert.equal(notification.relatedRecordId, b.id);
+  assert.equal(notification.message, "Your booking request was rejected.");
   await rejects(svc.cancelBooking(customer, b.id, { reason: "Changed my mind" }), 409, "INVALID_STATUS_TRANSITION"); // Rejected is a final status.
+  assert.equal(adapters._notifications.length, before + 1);
 });
 
 test("the customer can cancel with a reason; cancelled is final and frees the slot", async () => {
-    const { svc, adapters, store } = setup();
+  const { svc, adapters, store } = setup();
   const b = await svc.createBooking(customer, validInput());
   await rejects(svc.cancelBooking(customer, b.id, {}), 400, "REASON_REQUIRED");
   const c = await svc.cancelBooking(customer, b.id, { reason: "Plans changed" });
@@ -133,20 +150,66 @@ test("the customer can cancel with a reason; cancelled is final and frees the sl
   assert.equal(c.cancelled_by, undefined); // not sent in the response (whitelist)
   assert.equal((await store.findById(b.id)).cancelled_by, "u-customer"); // still saved in the database
   assert.equal(adapters._reservations.length, 0);
+  const notification = adapters._notifications[2];
+  assert.equal(notification.recipientId, "mock-provider-user");
+  assert.equal(notification.eventType, "Schedule or Service Update");
+  assert.equal(notification.title, "Booking cancelled");
+  assert.equal(notification.relatedRecordId, b.id);
+  assert.equal(notification.message, "The customer cancelled the booking.");
   await rejects(svc.acceptBooking(provider, b.id), 409, "INVALID_STATUS_TRANSITION");
+  assert.equal(adapters._notifications.length, 3);
 });
 
 test("other modules move the booking forward through transitionStatus", async () => {
-  const { svc } = setup();
+  const { svc, adapters } = setup();
   const b = await svc.createBooking(customer, validInput());
   await svc.acceptBooking(provider, b.id);
+  const beforeConfirmation = adapters._notifications.length;
   await svc.transitionStatus(system, b.id, "Confirmed");
+  const confirmation = adapters._notifications[beforeConfirmation];
+  assert.equal(confirmation.recipientId, "mock-customer-user");
+  assert.equal(confirmation.eventType, "Schedule or Service Update");
+  assert.equal(confirmation.title, "Booking confirmed");
+  assert.equal(confirmation.relatedRecordId, b.id);
+  assert.equal(confirmation.message, "Your booking has been confirmed.");
+  await rejects(svc.transitionStatus(system, b.id, "Confirmed"), 409, "INVALID_STATUS_TRANSITION");
+  assert.equal(adapters._notifications.length, beforeConfirmation + 1);
   await svc.transitionStatus(system, b.id, "In Progress");
   const done = await svc.transitionStatus(system, b.id, "Completed");
   assert.equal(done.booking_status, "Completed");
   await rejects(svc.cancelBooking(customer, b.id, { reason: "too late" }), 409, "INVALID_STATUS_TRANSITION");
   const full = await svc.getBooking(admin, b.id);
   assert.deepEqual(full.status_history.map((h) => h.to_status), ["Requested", "Accepted", "Confirmed", "In Progress", "Completed"]);
+});
+
+test("admin cancellation notifies both booking owners once", async () => {
+  const { svc, adapters } = setup();
+  const b = await svc.createBooking(customer, validInput());
+  const before = adapters._notifications.length;
+
+  const cancelled = await svc.cancelBooking(admin, b.id, { reason: "Administrative cancellation" });
+  assert.equal(cancelled.booking_status, "Cancelled");
+  const notifications = adapters._notifications.slice(before);
+  assert.deepEqual(notifications.map((n) => n.recipientId), ["mock-customer-user", "mock-provider-user"]);
+  for (const notification of notifications) {
+    assert.equal(notification.eventType, "Schedule or Service Update");
+    assert.equal(notification.title, "Booking cancelled");
+    assert.equal(notification.relatedRecordId, b.id);
+    assert.doesNotMatch(notification.message, /Administrative cancellation/);
+  }
+
+  await rejects(svc.cancelBooking(admin, b.id, { reason: "Administrative cancellation" }), 409, "INVALID_STATUS_TRANSITION");
+  assert.equal(adapters._notifications.length, before + 2);
+});
+
+test("provider and system cancellation attempts remain forbidden and send no notification", async () => {
+  const { svc, adapters } = setup();
+  const b = await svc.createBooking(customer, validInput());
+  const before = adapters._notifications.length;
+
+  await rejects(svc.cancelBooking(provider, b.id, { reason: "Provider unavailable" }), 403, "FORBIDDEN");
+  await rejects(svc.cancelBooking(system, b.id, { reason: "System cancellation" }), 403, "FORBIDDEN");
+  assert.equal(adapters._notifications.length, before);
 });
 
 test("a customer cannot confirm or complete a booking", async () => {
@@ -157,12 +220,17 @@ test("a customer cannot confirm or complete a booking", async () => {
 });
 
 test("modify changes only location and requirements, and not the schedule", async () => {
-  const { svc } = setup();
+  const { svc, adapters } = setup();
   const b = await svc.createBooking(customer, validInput());
+  const before = adapters._notifications.length;
   const m = await svc.modifyBooking(customer, b.id, { service_location: { city: "Kandy" }, service_requirements: "Updated" });
   assert.equal(m.service_location.city, "Kandy");
   assert.equal(m.service_location.address, "12 Galle Road"); // Keep the other existing fields unchanged.
   assert.equal(m.service_requirements, "Updated");
+  assert.equal(adapters._notifications.length, before + 1);
+  assert.equal(adapters._notifications[before].recipientId, "mock-provider-user");
+  assert.equal(adapters._notifications[before].eventType, "Schedule or Service Update");
+  assert.equal(adapters._notifications[before].relatedRecordId, b.id);
   await rejects(svc.modifyBooking(customer, b.id, { slot: slot(30) }), 400, "USE_RESCHEDULE");
   await rejects(svc.modifyBooking(customer, b.id, {}), 400, "VALIDATION_ERROR");
   await rejects(svc.modifyBooking(provider, b.id, { service_requirements: "x" }), 403, "FORBIDDEN");
@@ -208,6 +276,20 @@ test("a failing notification never breaks the booking action", async () => {
   };
   const b = await svc.createBooking(customer, validInput());
   assert.equal(b.booking_status, "Requested");
+  const accepted = await svc.acceptBooking(provider, b.id);
+  assert.equal(accepted.booking_status, "Accepted");
+});
+
+test("a failing owner lookup never breaks a successful booking transition", async () => {
+  const { svc, adapters } = setup();
+  const b = await svc.createBooking(customer, validInput());
+  adapters.getCustomer = async () => {
+    throw new Error("customer lookup is down");
+  };
+
+  const accepted = await svc.acceptBooking(provider, b.id);
+  assert.equal(accepted.booking_status, "Accepted");
+  assert.equal(adapters._notifications.length, 2);
 });
 
 

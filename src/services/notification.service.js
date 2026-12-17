@@ -101,4 +101,17 @@ function createNotificationService(deps = {}) {
 let instance;
 const getDefaultService = () => (instance ||= createNotificationService());
 
-module.exports = { createNotificationService, getDefaultService };
+async function notifySafely(payloadFactory, context = "notifications", service = getDefaultService()) {
+  try {
+    const payload = typeof payloadFactory === "function"
+      ? await payloadFactory()
+      : payloadFactory;
+    if (!payload?.recipientId) return null;
+    return await service.notify(payload);
+  } catch (error) {
+    console.error(`[${context}] notification failed:`, error.message);
+    return null;
+  }
+}
+
+module.exports = { createNotificationService, getDefaultService, notifySafely };

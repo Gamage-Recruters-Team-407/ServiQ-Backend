@@ -15,7 +15,8 @@ const {
   COMMISSION_STATUSES,
   EARNINGS_STATUSES,
   BOOKING_STATUSES,
-  SERVICE_COMPLETION_STATUSES
+  SERVICE_COMPLETION_STATUSES,
+  NOTIFICATION_EVENT_TYPES
 } = require("../src/constants/enums");
 
 function oid() {
@@ -41,6 +42,13 @@ function makeQueryMock(result) {
       return Promise.resolve(result).then(resolve, reject);
     }
   };
+}
+
+function createEarningsServiceWithoutNotifications(dependencies = {}) {
+  return createEarningsService({
+    notificationService: { notify: async () => null },
+    ...dependencies
+  });
 }
 
 describe("Earnings Service (Dev15)", () => {
@@ -106,8 +114,10 @@ describe("Earnings Service (Dev15)", () => {
       const categoryId = oid();
       const ruleId = oid();
       const commissionId = oid();
+      const providerUserId = oid();
 
       let createdEarnings = null;
+      const notifications = [];
 
       const service = createEarningsService({
         EarningsModel: {
@@ -141,7 +151,7 @@ describe("Earnings Service (Dev15)", () => {
           find: () => makeQueryMock([])
         },
         ProviderModel: {
-          findById: async () => ({ _id: providerId, user_id: oid() }),
+          findById: async () => ({ _id: providerId, user_id: providerUserId }),
           find: () => makeQueryMock([])
         },
         ServiceModel: {
@@ -175,7 +185,8 @@ describe("Earnings Service (Dev15)", () => {
         CustomerModel: { find: () => makeQueryMock([]) },
         UserModel: { find: () => makeQueryMock([]) },
         PayoutModel: { find: () => makeQueryMock([]) },
-        auditLogger: async () => ({})
+        auditLogger: async () => ({}),
+        notificationService: { notify: async (payload) => notifications.push(payload) }
       });
 
       const result = await service.calculateEarningsForPayment(paymentId);
@@ -184,6 +195,13 @@ describe("Earnings Service (Dev15)", () => {
       assert.equal(createdEarnings.commission_amount, 6000);
       assert.equal(createdEarnings.earnings_amount, 34000);
       assert.equal(createdEarnings.earnings_status, EARNINGS_STATUSES.AVAILABLE);
+      assert.deepEqual(notifications, [{
+        recipientId: providerUserId,
+        eventType: NOTIFICATION_EVENT_TYPES.EARNINGS_UPDATE,
+        relatedRecordId: String(createdEarnings._id),
+        title: "Earnings recorded",
+        message: "New earnings were recorded from a successful payment."
+      }]);
     });
 
     it("puts earnings On Hold when an open dispute exists", async () => {
@@ -194,7 +212,7 @@ describe("Earnings Service (Dev15)", () => {
 
       let createdEarnings = null;
 
-      const service = createEarningsService({
+      const service = createEarningsServiceWithoutNotifications({
         EarningsModel: {
           findOne: async () => null,
           find: () => makeQueryMock([]),
@@ -261,7 +279,7 @@ describe("Earnings Service (Dev15)", () => {
 
     it("rejects non-successful payments", async () => {
       const paymentId = oid();
-      const service = createEarningsService({
+      const service = createEarningsServiceWithoutNotifications({
         EarningsModel: { findOne: async () => null },
         PaymentModel: {
           findById: async () => ({
@@ -284,7 +302,7 @@ describe("Earnings Service (Dev15)", () => {
       const otherProviderId = oid();
       const userId = oid();
 
-      const service = createEarningsService({
+      const service = createEarningsServiceWithoutNotifications({
         ProviderModel: {
           findOne: async () => ({ _id: ownProviderId, user_id: userId })
         }
@@ -302,7 +320,7 @@ describe("Earnings Service (Dev15)", () => {
 
     it("blocks invalid status transitions in admin update", async () => {
       const earningId = oid();
-      const service = createEarningsService({
+      const service = createEarningsServiceWithoutNotifications({
         EarningsModel: {
           findById: async () => ({
             _id: earningId,

@@ -9,7 +9,7 @@ process.env.NODE_ENV = "test";
 process.env.JWT_SECRET = process.env.JWT_SECRET || "serviq-test-secret-key-2026";
 process.env.JWT_EXPIRES_IN = "1d";
 
-const { USER_ROLES, USER_STATUSES, PROVIDER_TYPES } = require("../src/constants/enums");
+const { USER_ROLES, USER_STATUSES, PROVIDER_TYPES, NOTIFICATION_EVENT_TYPES } = require("../src/constants/enums");
 const { createAuthService } = require("../src/services/authService");
 const { createPasswordResetStore } = require("../src/services/passwordResetStore");
 const { isEmailConfigured, sendPasswordResetOtpEmail } = require("../src/integrations/emailService");
@@ -119,17 +119,20 @@ describe("ServiQ Auth Validation & Service", () => {
   let models;
   let issuedOtps;
   let sentEmails;
+  let notifications;
   let service;
 
   beforeEach(() => {
     models = createInMemoryModels();
     issuedOtps = [];
     sentEmails = [];
+    notifications = [];
     const resetStore = createPasswordResetStore({ memoryOnly: true });
     service = createAuthService({
       UserModel: models.UserModel,
       CustomerModel: models.CustomerModel,
       ProviderModel: models.ProviderModel,
+      notificationService: { notify: async (payload) => notifications.push(payload) },
       resetStore,
       generateOtp: () => {
         const otp = "482910";
@@ -182,6 +185,11 @@ describe("ServiQ Auth Validation & Service", () => {
     assert.equal(providerRes.user.user_role, USER_ROLES.PROVIDER);
     assert.equal(models.providers.length, 1);
     assert.equal(models.providers[0].provider_type, PROVIDER_TYPES.BUSINESS);
+    assert.equal(notifications.length, 2);
+    assert.ok(notifications.every((item) =>
+      item.eventType === NOTIFICATION_EVENT_TYPES.ACCOUNT_REGISTRATION &&
+      item.title === "Account created"
+    ));
 
     await assert.rejects(
       () =>
@@ -362,6 +370,7 @@ describe("ServiQ Auth HTTP Endpoints & RBAC", () => {
       CustomerModel: models.CustomerModel,
       ProviderModel: models.ProviderModel,
       resetStore,
+      notificationService: { notify: async () => null },
       generateOtp: () => "654321",
       sendResetOtpEmail: async () => ({ delivered: true })
     });
